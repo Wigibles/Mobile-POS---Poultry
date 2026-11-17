@@ -8,6 +8,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -75,7 +76,8 @@ class MainActivity : ComponentActivity() {
             MyApplicationTheme(darkTheme = false) {
                 val currentScreen by viewModel.currentScreen.collectAsState()
                 val cartItems by viewModel.cartItems.collectAsState()
-                val currentRole by viewModel.currentRole.collectAsState()
+                val session by viewModel.session.collectAsState()
+                val currentRole = session?.first
 
                 // Surface repository/write errors so silent data loss becomes visible.
                 val snackbarHostState = remember { SnackbarHostState() }
@@ -85,7 +87,10 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                if (currentRole == null) {
+                if (session == null) {
+                    // Saved session still loading (a few ms) — blank instead of a login flash.
+                    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
+                } else if (currentRole == null) {
                     LoginScreen(viewModel = viewModel, modifier = Modifier.fillMaxSize())
                 } else {
                 val isAdmin = currentRole == Role.ADMIN

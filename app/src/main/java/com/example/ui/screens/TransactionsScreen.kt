@@ -30,6 +30,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.example.data.FirestorePOSRepository.Companion.formatQuantity
 import com.example.data.Role
 import com.example.data.TimeHorizon
 import com.example.data.TransactionItem
@@ -717,7 +718,7 @@ fun TransactionsScreen(
                                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                                         Text("${item.productName} — ${item.variationName}",
                                                             fontSize = 11.sp, color = TextDark, modifier = Modifier.weight(1f))
-                                                        Text("× ${item.quantity.toLong()}",
+                                                        Text("× ${formatQuantity(item.quantity)}",
                                                             fontSize = 11.sp, color = TextMuted)
                                                     }
                                                 }
@@ -822,7 +823,11 @@ fun TransactionCardItem(
                     )
                 }
 
-                StatusPill(text = transaction.status, color = statusColor)
+                // Negative id = still in this device's offline queue, not yet on the cloud.
+                StatusPill(
+                    text = if (transaction.id < 0) "${transaction.status} · NOT SYNCED" else transaction.status,
+                    color = statusColor
+                )
             }
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -958,7 +963,7 @@ fun TransactionCardItem(
                                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold, color = TextDark)
                                 )
                                 Text(
-                                    text = "${item.variationName} × ${if (item.quantity == item.quantity.toLong().toDouble()) item.quantity.toLong().toString() else String.format("%.1f", item.quantity)}",
+                                    text = "${item.variationName} × ${formatQuantity(item.quantity)}",
                                     style = MaterialTheme.typography.bodySmall.copy(color = TextMuted)
                                 )
                             }
@@ -990,8 +995,9 @@ fun TransactionCardItem(
                             }
                         }
 
-                        // Void — for non-voided transactions (6.6)
-                        if (!isVoided) {
+                        // Void — admin only: it restores stock and removes the sale from totals,
+                        // so a cashier shouldn't be able to make a recorded sale disappear.
+                        if (!isVoided && isAdmin) {
                             TextButton(
                                 onClick = { showVoidConfirm = true },
                                 colors = ButtonDefaults.textButtonColors(contentColor = TextMuted)

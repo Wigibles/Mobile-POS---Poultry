@@ -7,18 +7,19 @@ rules_version = '2';
 // Firebase console (Firestore Database → Rules → paste → Publish) or via the
 // Firebase CLI (`firebase deploy --only firestore:rules`).
 //
-// This app currently has NO user authentication (firebase-auth is commented out
-// in app/build.gradle.kts), so the rules below cannot key off request.auth.
-// Two things protect your data instead:
+// SECURITY MODEL — read this before relying on these rules.
 //
-//   1. App Check (already a dependency: firebase-appcheck-recaptcha).
-//      Turn ON enforcement for Cloud Firestore in the Firebase console
-//      (App Check → APIs → Cloud Firestore → Enforce). This ensures only
-//      requests coming from your genuine app are accepted — it is the main
-//      thing standing between your data and anyone who finds the API key.
+// The app deliberately has NO user authentication and NO App Check enforcement:
+// it runs only on the shop's own trusted devices. That means these rules cannot
+// key off request.auth, and they do NOT keep anyone out. Anyone who learns the
+// Firebase project ID / API key (both are inside the APK) can read every
+// collection, including the login PINs in /settings, and can delete documents.
 //
-//   2. The schema validation below, which rejects malformed writes so a bad
-//      client can't corrupt documents your app then fails to parse.
+// What the rules below DO provide is schema validation: malformed writes are
+// rejected, so a buggy client can't corrupt documents the app then fails to parse.
+//
+// If the APK ever leaves the shop's devices, revisit this: enable App Check
+// enforcement for Cloud Firestore and/or add Firebase Auth.
 // ─────────────────────────────────────────────────────────────────────────────
 
 service cloud.firestore {

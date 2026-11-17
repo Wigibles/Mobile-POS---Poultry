@@ -35,7 +35,8 @@ class NetworkMonitor private constructor(context: Context) {
             }
 
             override fun onLost(network: Network) {
-                _isOnline.value = false
+                // Another network (e.g. mobile data after Wi-Fi drops) may still be up.
+                _isOnline.value = checkCurrentConnectivity()
             }
 
             override fun onCapabilitiesChanged(

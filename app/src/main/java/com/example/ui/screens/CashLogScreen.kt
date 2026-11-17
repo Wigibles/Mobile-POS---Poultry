@@ -100,6 +100,9 @@ fun CashLogScreen(viewModel: POSViewModel, modifier: Modifier = Modifier) {
     var showPeriodBreakdown by remember { mutableStateOf(false) }
     var showAllCycles by remember { mutableStateOf(false) }
 
+    // A cashier never lands on the admin-only Store Operational tab (e.g. after an admin logs out).
+    LaunchedEffect(isAdmin) { if (!isAdmin) activeTab = "EMPLOYEE" }
+
     fun canModify(entry: CashOutEntry) =
         isAdmin || (currentRole == Role.CASHIER && entry.cashierName == currentCashierName)
 
@@ -112,7 +115,8 @@ fun CashLogScreen(viewModel: POSViewModel, modifier: Modifier = Modifier) {
             )
 
             // ── Employee Expenses / Store Operational Toggle ──
-            Row(
+            // Store Operational (capital, profit, store expenses) is the owner's view — admin only.
+            if (isAdmin) Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 4.dp)

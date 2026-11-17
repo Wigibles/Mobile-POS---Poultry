@@ -155,6 +155,14 @@ class POSViewModel(
         initialValue = null
     )
 
+    // Null until the saved session has been read from disk, so the app can wait instead of
+    // flashing the login screen at someone who is already logged in. Holds (role, cashierName).
+    val session: StateFlow<Pair<Role?, String?>?> = sessionManager.sessionFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = null
+    )
+
     val currentCashierName: StateFlow<String?> = sessionManager.sessionFlow.map { it.second }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
@@ -887,10 +895,14 @@ class POSViewModel(
                     cal.time = Date()
                     cal.set(Calendar.HOUR_OF_DAY, h)
                     val label = hourFmt.format(cal.time)
+                    // The first and last bars also absorb early-morning / late-night sales so the
+                    // chart always adds up to the day's total.
+                    val from = if (h == hourSlots.first()) 0 else h
+                    val until = if (h == hourSlots.last()) 24 else h + 2
                     val slotTotal = todayTxs.filter {
                         cal.time = Date(it.timestamp)
                         val th = cal.get(Calendar.HOUR_OF_DAY)
-                        th in h until (h + 2)
+                        th in from until until
                     }.sumOf { it.totalAmount }
                     items.add(ChartDataPoint(label, slotTotal, todayStr))
                 }

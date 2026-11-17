@@ -5,16 +5,22 @@ import android.util.Log
 import com.example.data.local.AppDatabase
 import com.example.data.local.PendingBorrowEntity
 import com.example.data.local.PendingCashOutEntity
+import com.example.data.local.PendingOperationalExpenseEntity
 import com.example.data.local.PendingTransactionEntity
 import com.example.data.local.PendingTransactionItemEntity
+import com.google.firebase.firestore.DocumentReference
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreSettings
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.WriteBatch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,33 +29,40 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
-import java.text.SimpleDateFormat
+import java.io.IOException
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
-import java.util.TimeZone
 
 private const val TAG = "FirestorePOSRepo"
+
+/** Thrown when an action needs a record's real cloud copy but it's still in the offline queue. */
+class PendingSyncException : IllegalStateException(
+    "This entry is still waiting to sync. Try again once it's uploaded."
+)
 
 /**
  * Cloud-synced repository backed by Firestore.
  * All read operations return Flows that emit updates in real-time across devices.
- * Write operations persist to the cloud and propagate to all connected clients.
  *
- * **Offline support:** When the device has no internet, transactions are saved to a local
- * Room database and automatically pushed to Firestore when connectivity returns. Product
- * reads are cached by Firestore's built-in offline persistence so the catalog is always
- * available.
+ * **Offline support:** new sales, cash-outs, borrows and store expenses need a server-assigned
+ * id. If the server can't be reached — no network at all, *or* a network with no working
+ * internet — the record is saved to a local Room queue instead and pushed automatically later.
+ * Queued records are merged into the lists below with negative ids so they show up right away.
  *
  * Reliability guarantees:
  *  - IDs are allocated atomically via a Firestore transaction (no duplicate/overwritten records).
- *  - Multi-document writes (checkout, void, product edits) are committed as atomic batches,
- *    so a sale never leaves a half-written transaction behind.
+ *  - Multi-document writes (checkout, product edits) are committed as atomic batches.
+ *  - Stock changes use FieldValue.increment, so concurrent sales on two devices can't overwrite
+ *    each other. Void/delete run as Firestore transactions so they can't restore stock twice.
  *  - Read and write failures are surfaced through [errors] instead of being silently swallowed.
  */
 class FirestorePOSRepository(
@@ -74,18 +87,16 @@ class FirestorePOSRepository(
     /** Google Sheets sync manager — queue & flush transaction rows to Sheets. */
     val sheetSyncManager = SheetSyncManager(pendingDao, networkMonitor)
 
-    /** How many unsynced transactions are waiting to be pushed. */
+    /** How many unsynced records are waiting to be pushed. */
     private val _pendingSyncCount = MutableStateFlow(0)
     val pendingSyncCount: StateFlow<Int> = _pendingSyncCount.asStateFlow()
 
-    /** Whether a sync of pending offline transactions is currently in progress. */
+    /** Whether a sync of pending offline records is currently in progress. */
     private val _isOfflineSyncing = MutableStateFlow(false)
     val isOfflineSyncing: StateFlow<Boolean> = _isOfflineSyncing.asStateFlow()
 
     init {
-        // Enable Firestore's built-in offline persistence so product catalog reads are
-        // cached locally and simple writes (categories, auth, cash-outs, borrows) are
-        // queued automatically when offline.
+        // Firestore's offline persistence caches catalog reads and queues simple writes.
         val settings = FirebaseFirestoreSettings.Builder()
             .setPersistenceEnabled(true)
             .build()
@@ -99,18 +110,28 @@ class FirestorePOSRepository(
         // Auto-sync whenever the device comes back online.
         syncScope.launch {
             networkMonitor.onReconnected.collect { connected ->
-                if (connected) {
-                    syncPendingTransactions()
-                    sheetSyncManager.syncPendingSheetEntries()
-                }
+                if (connected) syncEverything()
             }
         }
 
-        // Also attempt a sync at startup — catches any pending transactions that
-        // accumulated before the app was restarted.
+        // Sync at startup, then retry periodically. The retry matters when a record was queued
+        // because the network was up but had no working internet: Android sends no "reconnected"
+        // event when that internet comes back, so without this the queue would wait for a restart.
         syncScope.launch {
+            syncEverything()
+            while (true) {
+                delay(RETRY_INTERVAL_MS)
+                if (networkMonitor.isOnline.value) syncEverything()
+            }
+        }
+    }
+
+    private suspend fun syncEverything() {
+        try {
             syncPendingTransactions()
             sheetSyncManager.syncPendingSheetEntries()
+        } catch (e: Exception) {
+            Log.w(TAG, "Background sync failed; will retry", e)
         }
     }
 
@@ -147,9 +168,9 @@ class FirestorePOSRepository(
     }
 
     // ── Transactions ──
-    // Bounded to the most recent RECENT_TRANSACTIONS_LIMIT records — see the constant's doc
-    // comment for why this is a safety cap rather than true pagination.
-    val transactions: Flow<List<TransactionRecord>> = callbackFlow {
+    // Bounded to the most recent RECENT_TRANSACTIONS_LIMIT records — a safety cap rather than
+    // true pagination. Queued offline sales are merged in with negative ids.
+    private val cloudTransactions: Flow<List<TransactionRecord>> = callbackFlow {
         val listener = db.collection(TRANSACTIONS)
             .orderBy("timestamp", Query.Direction.DESCENDING)
             .limit(RECENT_TRANSACTIONS_LIMIT)
@@ -160,10 +181,15 @@ class FirestorePOSRepository(
         awaitClose { listener.remove() }
     }
 
+    val transactions: Flow<List<TransactionRecord>> =
+        combine(cloudTransactions, pendingDao.observePendingTransactions()) { cloud, pending ->
+            (pending.map { it.toRecord() } + cloud).sortedByDescending { it.timestamp }
+        }
+
     // ── Transaction Items ──
     // Bounded the same way as [transactions]. Ordered by id (assigned sequentially at sale
     // time, like timestamp) so this window stays aligned with the transactions window above.
-    val allTransactionItems: Flow<List<TransactionItem>> = callbackFlow {
+    private val cloudTransactionItems: Flow<List<TransactionItem>> = callbackFlow {
         val listener = db.collection(TRANSACTION_ITEMS)
             .orderBy("id", Query.Direction.DESCENDING)
             .limit(RECENT_TRANSACTION_ITEMS_LIMIT)
@@ -173,6 +199,11 @@ class FirestorePOSRepository(
             }
         awaitClose { listener.remove() }
     }
+
+    val allTransactionItems: Flow<List<TransactionItem>> =
+        combine(cloudTransactionItems, pendingDao.observePendingTransactionItems()) { cloud, pending ->
+            pending.map { it.toItem() } + cloud
+        }
 
     // ── Auth Settings (Admin/Cashier PINs) ──
     // Single doc at settings/auth. A missing doc emits defaults without writing —
@@ -195,8 +226,7 @@ class FirestorePOSRepository(
     }
 
     // ── Cash-Out Log ──
-    // Bounded the same way as [transactions] — see RECENT_TRANSACTIONS_LIMIT's doc comment.
-    val cashOutEntries: Flow<List<CashOutEntry>> = callbackFlow {
+    private val cloudCashOuts: Flow<List<CashOutEntry>> = callbackFlow {
         val listener = db.collection(CASH_OUTS)
             .orderBy("timestamp", Query.Direction.DESCENDING)
             .limit(RECENT_CASH_OUTS_LIMIT)
@@ -207,8 +237,17 @@ class FirestorePOSRepository(
         awaitClose { listener.remove() }
     }
 
+    val cashOutEntries: Flow<List<CashOutEntry>> =
+        combine(cloudCashOuts, pendingDao.observePendingCashOuts()) { cloud, pending ->
+            (pending.map {
+                CashOutEntry(id = -it.localId.toInt(), cashierName = it.cashierName,
+                    amount = it.amount, note = it.note, timestamp = it.createdAt)
+            } + cloud).sortedByDescending { it.timestamp }
+        }
+
     suspend fun addCashOutEntry(entry: CashOutEntry): Int = withContext(Dispatchers.IO) {
-        if (!networkMonitor.isOnline.value) {
+        val id = reserveIdsOrNull(CASH_OUTS, 1)?.first()
+        if (id == null) {
             val localId = pendingDao.insertCashOut(
                 PendingCashOutEntity(
                     cashierName = entry.cashierName,
@@ -220,21 +259,21 @@ class FirestorePOSRepository(
             Log.i(TAG, "Queued cash-out locally (localId=$localId) — will sync when online")
             return@withContext (-localId).toInt()
         }
-        val id = nextId(CASH_OUTS)
         db.collection(CASH_OUTS).document("$id").set(entry.copy(id = id).toMap()).await()
         id
     }
 
     suspend fun updateCashOutEntry(entry: CashOutEntry) = withContext(Dispatchers.IO) {
+        requireSynced(entry.id)
         db.collection(CASH_OUTS).document("${entry.id}").set(entry.toMap()).await()
     }
 
     suspend fun deleteCashOutEntry(entry: CashOutEntry) = withContext(Dispatchers.IO) {
+        if (entry.id < 0) { pendingDao.deleteCashOutById(-entry.id.toLong()); return@withContext }
         db.collection(CASH_OUTS).document("${entry.id}").delete().await()
     }
 
     // ── Family Borrowing Log ──
-    // Bounded the same way as [transactions] — see RECENT_TRANSACTIONS_LIMIT's doc comment.
     val borrowEntries: Flow<List<BorrowEntry>> = callbackFlow {
         val listener = db.collection(BORROWS)
             .orderBy("timestamp", Query.Direction.DESCENDING)
@@ -247,7 +286,8 @@ class FirestorePOSRepository(
     }
 
     suspend fun addBorrowEntry(entry: BorrowEntry): Int = withContext(Dispatchers.IO) {
-        if (!networkMonitor.isOnline.value) {
+        val id = reserveIdsOrNull(BORROWS, 1)?.first()
+        if (id == null) {
             val localId = pendingDao.insertBorrow(
                 PendingBorrowEntity(
                     borrowerName = entry.borrowerName,
@@ -259,26 +299,28 @@ class FirestorePOSRepository(
             Log.i(TAG, "Queued borrow entry locally (localId=$localId) — will sync when online")
             return@withContext (-localId).toInt()
         }
-        val id = nextId(BORROWS)
         db.collection(BORROWS).document("$id").set(entry.copy(id = id).toMap()).await()
         id
     }
 
     suspend fun updateBorrowEntry(entry: BorrowEntry) = withContext(Dispatchers.IO) {
+        requireSynced(entry.id)
         db.collection(BORROWS).document("${entry.id}").set(entry.toMap()).await()
     }
 
     suspend fun markBorrowReturned(id: Int) = withContext(Dispatchers.IO) {
+        requireSynced(id)
         db.collection(BORROWS).document("$id")
             .update(mapOf("returnedTimestamp" to System.currentTimeMillis())).await()
     }
 
     suspend fun deleteBorrowEntry(entry: BorrowEntry) = withContext(Dispatchers.IO) {
+        if (entry.id < 0) { pendingDao.deleteBorrowById(-entry.id.toLong()); return@withContext }
         db.collection(BORROWS).document("${entry.id}").delete().await()
     }
 
     // ── Store Operational Expenses Log ──
-    val operationalExpenses: Flow<List<OperationalExpense>> = callbackFlow {
+    private val cloudOperationalExpenses: Flow<List<OperationalExpense>> = callbackFlow {
         val listener = db.collection(OPERATIONAL_EXPENSES)
             .orderBy("timestamp", Query.Direction.DESCENDING)
             .limit(RECENT_OPERATIONAL_EXPENSES_LIMIT)
@@ -289,10 +331,19 @@ class FirestorePOSRepository(
         awaitClose { listener.remove() }
     }
 
+    val operationalExpenses: Flow<List<OperationalExpense>> =
+        combine(cloudOperationalExpenses, pendingDao.observePendingOperationalExpenses()) { cloud, pending ->
+            (pending.map {
+                OperationalExpense(id = -it.localId.toInt(), title = it.title,
+                    amount = it.amount, note = it.note, timestamp = it.createdAt)
+            } + cloud).sortedByDescending { it.timestamp }
+        }
+
     suspend fun addOperationalExpense(entry: OperationalExpense): Int = withContext(Dispatchers.IO) {
-        if (!networkMonitor.isOnline.value) {
+        val id = reserveIdsOrNull(OPERATIONAL_EXPENSES, 1)?.first()
+        if (id == null) {
             val localId = pendingDao.insertOperationalExpense(
-                com.example.data.local.PendingOperationalExpenseEntity(
+                PendingOperationalExpenseEntity(
                     title = entry.title,
                     amount = entry.amount.roundToCentavos(),
                     note = entry.note,
@@ -302,16 +353,17 @@ class FirestorePOSRepository(
             Log.i(TAG, "Queued operational expense locally (localId=$localId) — will sync when online")
             return@withContext (-localId).toInt()
         }
-        val id = nextId(OPERATIONAL_EXPENSES)
         db.collection(OPERATIONAL_EXPENSES).document("$id").set(entry.copy(id = id).toMap()).await()
         id
     }
 
     suspend fun updateOperationalExpense(entry: OperationalExpense) = withContext(Dispatchers.IO) {
+        requireSynced(entry.id)
         db.collection(OPERATIONAL_EXPENSES).document("${entry.id}").set(entry.toMap()).await()
     }
 
     suspend fun deleteOperationalExpense(entry: OperationalExpense) = withContext(Dispatchers.IO) {
+        if (entry.id < 0) { pendingDao.deleteOperationalExpenseById(-entry.id.toLong()); return@withContext }
         db.collection(OPERATIONAL_EXPENSES).document("${entry.id}").delete().await()
     }
 
@@ -325,14 +377,21 @@ class FirestorePOSRepository(
         awaitClose { listener.remove() }
     }
 
-    fun getTransactionItems(transactionId: Int): Flow<List<TransactionItem>> = callbackFlow {
-        val listener = db.collection(TRANSACTION_ITEMS)
-            .whereEqualTo("transactionId", transactionId)
-            .addSnapshotListener { snapshot, error ->
-                if (error != null) { reportListenerError("transaction items", error); return@addSnapshotListener }
-                trySend(snapshot?.documents?.mapNotNull { it.toTransactionItem() } ?: emptyList())
+    fun getTransactionItems(transactionId: Int): Flow<List<TransactionItem>> {
+        if (transactionId < 0) {
+            return pendingDao.observePendingTransactionItems().map { items ->
+                items.filter { -it.pendingTransactionLocalId.toInt() == transactionId }.map { it.toItem() }
             }
-        awaitClose { listener.remove() }
+        }
+        return callbackFlow {
+            val listener = db.collection(TRANSACTION_ITEMS)
+                .whereEqualTo("transactionId", transactionId)
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null) { reportListenerError("transaction items", error); return@addSnapshotListener }
+                    trySend(snapshot?.documents?.mapNotNull { it.toTransactionItem() } ?: emptyList())
+                }
+            awaitClose { listener.remove() }
+        }
     }
 
     // ── Insert Product ── (product + variations committed atomically)
@@ -416,238 +475,158 @@ class FirestorePOSRepository(
     }
 
     // ── Process Transaction ──
-    // Records the sale. When online this is a single atomic Firestore batch with
-    // server-assigned IDs. When offline the transaction is saved to the local Room
-    // database and will be pushed automatically when connectivity returns.
-    // After writing to Firestore, the transaction is also queued for Google Sheets sync.
+    // Records the sale. If the server answers, it's one atomic Firestore batch with
+    // server-assigned IDs. If it doesn't (offline, or connected without working internet),
+    // the sale goes to the local Room queue and is pushed later — it is never lost.
     suspend fun processTransaction(
         transaction: TransactionRecord,
         items: List<TransactionItem>
     ): Int = withContext(Dispatchers.IO) {
-        val online = networkMonitor.isOnline.value
+        val rounded = transaction.copy(
+            subtotal = transaction.subtotal.roundToCentavos(),
+            tax = transaction.tax.roundToCentavos(),
+            discount = transaction.discount.roundToCentavos(),
+            totalAmount = transaction.totalAmount.roundToCentavos()
+        )
+        val roundedItems = items.map { it.copy(price = it.price.roundToCentavos()) }
 
-        // Compute daily order number: count today's transactions + 1
-        val dailyOrderNumber = if (online) {
-            countTodayTransactions() + 1
-        } else {
-            0 // can't query Firestore offline; sheet will show "—"
+        val txId = reserveIdsOrNull(TRANSACTIONS, 1)?.first()
+        val itemIds = txId?.let { reserveIdsOrNull(TRANSACTION_ITEMS, roundedItems.size) }
+        if (txId == null || itemIds == null) {
+            return@withContext queueTransactionOffline(rounded, roundedItems)
         }
 
-        // Build sheet payload regardless of path — enqueued after success
-        val sheetPayload = buildSheetPayload(transaction, items, dailyOrderNumber)
+        commitTransaction(rounded.copy(id = txId), roundedItems, itemIds)
+        txId
+    }
 
-        if (!online) {
-            // ── OFFLINE PATH: save to local Room queue ──
-            val rounded = transaction.copy(
-                subtotal = transaction.subtotal.roundToCentavos(),
-                tax = transaction.tax.roundToCentavos(),
-                discount = transaction.discount.roundToCentavos(),
-                totalAmount = transaction.totalAmount.roundToCentavos()
+    private suspend fun queueTransactionOffline(
+        tx: TransactionRecord,
+        items: List<TransactionItem>
+    ): Int {
+        val txEntity = PendingTransactionEntity(
+            customerName = tx.customerName,
+            status = tx.status,
+            subtotal = tx.subtotal,
+            tax = tx.tax,
+            discount = tx.discount,
+            totalAmount = tx.totalAmount,
+            createdAt = tx.timestamp
+        )
+        val itemEntities = items.map { item ->
+            PendingTransactionItemEntity(
+                pendingTransactionLocalId = 0, // filled by enqueueTransaction
+                productId = item.productId,
+                productName = item.productName,
+                variationName = item.variationName,
+                price = item.price,
+                quantity = item.quantity,
+                multiplier = item.multiplier
             )
-            val txEntity = PendingTransactionEntity(
-                customerName = rounded.customerName,
-                status = rounded.status,
-                subtotal = rounded.subtotal,
-                tax = rounded.tax,
-                discount = rounded.discount,
-                totalAmount = rounded.totalAmount,
-                createdAt = rounded.timestamp
-            )
-            val itemEntities = items.map { item ->
-                PendingTransactionItemEntity(
-                    pendingTransactionLocalId = 0, // filled by enqueueTransaction
-                    productId = item.productId,
-                    productName = item.productName,
-                    variationName = item.variationName,
-                    price = item.price.roundToCentavos(),
-                    quantity = item.quantity,
-                    multiplier = item.multiplier
-                )
-            }
-            val localId = pendingDao.enqueueTransaction(txEntity, itemEntities)
-            Log.i(TAG, "Queued transaction locally (localId=$localId) — will sync when online")
+        }
+        val localId = pendingDao.enqueueTransaction(txEntity, itemEntities)
+        Log.i(TAG, "Queued transaction locally (localId=$localId) — will sync when online")
+        // No sheet row yet: it's queued once the sale has its real Firestore id (see
+        // syncPendingTransactions), so the sheet never holds device-local ids that collide
+        // across devices or that later status updates can't find.
+        return (-localId).toInt()
+    }
 
-            // Queue sheet entry too (uses negative localId as transaction reference)
-            sheetPayload.put("transactionId", (-localId).toString())
-            sheetSyncManager.enqueueSheetEntry((-localId).toInt(), sheetPayload)
+    /** Writes a sale + its items + stock deduction in one batch, then queues its sheet row. */
+    private suspend fun commitTransaction(
+        tx: TransactionRecord,
+        items: List<TransactionItem>,
+        itemIds: List<Int>
+    ) {
+        val savedItems = items.mapIndexed { i, item -> item.copy(id = itemIds[i], transactionId = tx.id) }
+        val batch = db.batch()
+        batch.set(db.collection(TRANSACTIONS).document("${tx.id}"), tx.toMap())
+        savedItems.forEach { item ->
+            batch.set(db.collection(TRANSACTION_ITEMS).document("${item.id}"), item.toMap())
+        }
+        applySupplyChange(batch, baseQuantities(savedItems), sign = -1.0)
+        batch.commit().await()
+        queueSheetRow(tx, savedItems)
+    }
 
-            // Return a negative id as a signal that this is a local-only record for now.
-            (-localId).toInt()
-        } else {
-            // ── ONLINE PATH: existing atomic Firestore write ──
-            val txId = nextId(TRANSACTIONS)
-            val itemIds = reserveIds(TRANSACTION_ITEMS, items.size)
-
-            val roundedTx = transaction.copy(
-                id = txId,
-                subtotal = transaction.subtotal.roundToCentavos(),
-                tax = transaction.tax.roundToCentavos(),
-                discount = transaction.discount.roundToCentavos(),
-                totalAmount = transaction.totalAmount.roundToCentavos()
-            )
-
-            val batch = db.batch()
-            batch.set(db.collection(TRANSACTIONS).document("$txId"), roundedTx.toMap())
-            items.forEachIndexed { i, item ->
-                val itemId = itemIds[i]
-                batch.set(
-                    db.collection(TRANSACTION_ITEMS).document("$itemId"),
-                    item.copy(id = itemId, transactionId = txId, price = item.price.roundToCentavos()).toMap()
-                )
-            }
-
-            // Deduct stock for products with supply tracking (quantity * multiplier)
-            applySupplyDeduction(batch, items.map { it.productId to (it.quantity * it.multiplier) })
-
-            batch.commit().await()
-
-            // Send to Google Sheets (queued if offline / send fails)
-            sheetPayload.put("transactionId", txId.toString())
-            sheetSyncManager.enqueueSheetEntry(txId, sheetPayload)
-
-            txId
+    /** Sends a sale to Google Sheets in the background, numbered by its place in its own day. */
+    private fun queueSheetRow(tx: TransactionRecord, items: List<TransactionItem>) {
+        if (sheetSyncManager.sheetWebAppUrl.isBlank()) return
+        syncScope.launch {
+            val payload = buildSheetPayload(tx, items, dailyOrderNumber(tx.timestamp))
+            payload.put("transactionId", tx.id.toString())
+            sheetSyncManager.enqueueSheetEntry(tx.id, payload)
         }
     }
 
-    // ── Sync Pending Transactions ──
-    // Pushes all unsynced local transactions to Firestore in FIFO order. Each transaction
-    // gets a fresh server-assigned ID and its stock is deducted atomically. On success the
-    // local copy is deleted; on failure it stays queued for the next retry.
+    // ── Sync Pending Records ──
+    // Pushes queued local records to Firestore in FIFO order. Each sale gets a fresh
+    // server-assigned ID and its stock is deducted atomically. On success the local copy is
+    // deleted; on failure it stays queued for the next retry.
     suspend fun syncPendingTransactions(): Int = withContext(Dispatchers.IO) {
         if (_isOfflineSyncing.value) return@withContext 0 // guard: only one sync at a time
         _isOfflineSyncing.value = true
         var synced = 0
         try {
-            val unsynced = pendingDao.getUnsyncedTransactions()
-            if (unsynced.isEmpty()) {
-                Log.d(TAG, "No pending transactions to sync")
-                return@withContext 0
-            }
-            Log.i(TAG, "Starting sync of ${unsynced.size} pending transaction(s)")
-
-            for (tx in unsynced) {
+            for (pending in pendingDao.getUnsyncedTransactions()) {
                 try {
-                    val items = pendingDao.getItemsForTransaction(tx.localId)
-                    if (items.isEmpty()) {
-                        // Orphaned — clean up
-                        pendingDao.deleteById(tx.localId)
+                    val pendingItems = pendingDao.getItemsForTransaction(pending.localId)
+                    if (pendingItems.isEmpty()) {
+                        pendingDao.deleteById(pending.localId) // orphaned — clean up
                         continue
                     }
-
-                    // Reserve server-side IDs
                     val txId = nextId(TRANSACTIONS)
-                    val itemIds = reserveIds(TRANSACTION_ITEMS, items.size)
-
-                    val batch = db.batch()
-                    batch.set(
-                        db.collection(TRANSACTIONS).document("$txId"),
-                        mapOf(
-                            "id" to txId,
-                            "customerName" to tx.customerName,
-                            "timestamp" to tx.createdAt,
-                            "status" to tx.status,
-                            "subtotal" to tx.subtotal,
-                            "tax" to tx.tax,
-                            "discount" to tx.discount,
-                            "totalAmount" to tx.totalAmount,
-                            "settledTimestamp" to null
-                        )
+                    val itemIds = reserveIds(TRANSACTION_ITEMS, pendingItems.size)
+                    commitTransaction(
+                        pending.toRecord().copy(id = txId),
+                        pendingItems.map { it.toItem() },
+                        itemIds
                     )
-                    items.forEachIndexed { i, item ->
-                        val itemId = itemIds[i]
-                        batch.set(
-                            db.collection(TRANSACTION_ITEMS).document("$itemId"),
-                            mapOf(
-                                "id" to itemId,
-                                "transactionId" to txId,
-                                "productId" to item.productId,
-                                "productName" to item.productName,
-                                "variationName" to item.variationName,
-                                "price" to item.price,
-                                "quantity" to item.quantity,
-                                "multiplier" to item.multiplier
-                            )
-                        )
-                    }
-
-                    // Deduct stock for products with supply tracking (quantity * multiplier)
-                    applySupplyDeduction(batch, items.map { it.productId to (it.quantity * it.multiplier) })
-
-                    batch.commit().await()
-                    pendingDao.deleteById(tx.localId)
+                    pendingDao.deleteById(pending.localId)
                     synced++
-                    Log.i(TAG, "Synced transaction localId=${tx.localId} → Firestore id=$txId")
+                    Log.i(TAG, "Synced transaction localId=${pending.localId} → Firestore id=$txId")
                 } catch (e: Exception) {
-                    Log.e(TAG, "Failed to sync transaction localId=${tx.localId}; will retry later", e)
-                    // Stop on first failure — remaining transactions stay queued for next attempt
-                    break
+                    Log.e(TAG, "Failed to sync transaction localId=${pending.localId}; will retry later", e)
+                    break // remaining records stay queued for the next attempt
                 }
             }
 
-            // ── Sync pending cash-outs ──
-            val unsyncedCashOuts = pendingDao.getUnsyncedCashOuts()
-            for (co in unsyncedCashOuts) {
+            for (co in pendingDao.getUnsyncedCashOuts()) {
                 try {
                     val id = nextId(CASH_OUTS)
                     db.collection(CASH_OUTS).document("$id").set(
-                        mapOf(
-                            "id" to id,
-                            "cashierName" to co.cashierName,
-                            "amount" to co.amount,
-                            "note" to co.note,
-                            "timestamp" to co.createdAt
-                        )
+                        CashOutEntry(id, co.cashierName, co.amount, co.note, co.createdAt).toMap()
                     ).await()
                     pendingDao.deleteCashOutById(co.localId)
                     synced++
-                    Log.i(TAG, "Synced cash-out localId=${co.localId} → Firestore id=$id")
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to sync cash-out localId=${co.localId}; will retry later", e)
                     break
                 }
             }
 
-            // ── Sync pending borrows ──
-            val unsyncedBorrows = pendingDao.getUnsyncedBorrows()
-            for (br in unsyncedBorrows) {
+            for (br in pendingDao.getUnsyncedBorrows()) {
                 try {
                     val id = nextId(BORROWS)
                     db.collection(BORROWS).document("$id").set(
-                        mapOf(
-                            "id" to id,
-                            "borrowerName" to br.borrowerName,
-                            "amount" to br.amount,
-                            "note" to br.note,
-                            "timestamp" to br.createdAt,
-                            "returnedTimestamp" to null
-                        )
+                        BorrowEntry(id, br.borrowerName, br.amount, br.note, br.createdAt, null).toMap()
                     ).await()
                     pendingDao.deleteBorrowById(br.localId)
                     synced++
-                    Log.i(TAG, "Synced borrow localId=${br.localId} → Firestore id=$id")
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to sync borrow localId=${br.localId}; will retry later", e)
                     break
                 }
             }
 
-            // ── Sync pending operational expenses ──
-            val unsyncedOperational = pendingDao.getUnsyncedOperationalExpenses()
-            for (oe in unsyncedOperational) {
+            for (oe in pendingDao.getUnsyncedOperationalExpenses()) {
                 try {
                     val id = nextId(OPERATIONAL_EXPENSES)
                     db.collection(OPERATIONAL_EXPENSES).document("$id").set(
-                        mapOf(
-                            "id" to id,
-                            "title" to oe.title,
-                            "amount" to oe.amount,
-                            "note" to oe.note,
-                            "timestamp" to oe.createdAt
-                        )
+                        OperationalExpense(id, oe.title, oe.amount, oe.note, oe.createdAt).toMap()
                     ).await()
                     pendingDao.deleteOperationalExpenseById(oe.localId)
                     synced++
-                    Log.i(TAG, "Synced operational expense localId=${oe.localId} → Firestore id=$id")
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to sync operational expense localId=${oe.localId}; will retry later", e)
                     break
@@ -661,6 +640,7 @@ class FirestorePOSRepository(
 
     // ── Mark Transaction as Paid ──
     suspend fun markTransactionAsPaid(transactionId: Int) = withContext(Dispatchers.IO) {
+        requireSynced(transactionId)
         db.collection(TRANSACTIONS).document("$transactionId")
             .update(mapOf("status" to "PAID", "settledTimestamp" to System.currentTimeMillis())).await()
 
@@ -687,9 +667,14 @@ class FirestorePOSRepository(
 
             Log.i(TAG, "Resyncing ${allTxs.size} transactions to Google Sheets")
 
+            // Order number = position within the sale's OWN shop day (allTxs is already sorted).
+            val orderNumbers = HashMap<Int, Int>()
+            allTxs.groupBy { shopDayStart(it.timestamp) }.values.forEach { dayTxs ->
+                dayTxs.forEachIndexed { i, tx -> orderNumbers[tx.id] = i + 1 }
+            }
+
             var sent = 0
             for (tx in allTxs) {
-                // Fetch items for this transaction
                 val items = db.collection(TRANSACTION_ITEMS)
                     .whereEqualTo("transactionId", tx.id)
                     .get()
@@ -697,29 +682,13 @@ class FirestorePOSRepository(
                     .documents
                     .mapNotNull { it.toTransactionItem() }
 
-                // Count today's transactions up to this one for daily order number
-                val cal = Calendar.getInstance(TimeZone.getTimeZone(SHEET_TIMEZONE))
-                cal.set(Calendar.HOUR_OF_DAY, 0)
-                cal.set(Calendar.MINUTE, 0)
-                cal.set(Calendar.SECOND, 0)
-                cal.set(Calendar.MILLISECOND, 0)
-                val startOfDay = cal.timeInMillis
-                cal.add(Calendar.DAY_OF_MONTH, 1)
-                val endOfDay = cal.timeInMillis
-
-                val dailyNumber = allTxs.count {
-                    it.timestamp >= startOfDay && it.timestamp < endOfDay && it.timestamp <= tx.timestamp
-                }
-
-                val payload = buildSheetPayload(tx, items, dailyNumber)
+                val payload = buildSheetPayload(tx, items, orderNumbers[tx.id] ?: 0)
                 payload.put("transactionId", tx.id.toString())
                 sheetSyncManager.enqueueSheetEntry(tx.id, payload)
                 sent++
             }
 
-            // Flush all queued entries now
             sheetSyncManager.syncPendingSheetEntries()
-
             Log.i(TAG, "Resync complete: $sent transactions sent to Sheets")
             sent
         } catch (e: Exception) {
@@ -729,91 +698,98 @@ class FirestorePOSRepository(
     }
 
     // ── Void Transaction ── (flip status to VOIDED & restore supply)
+    // Runs as a Firestore transaction that re-reads the status on the server, so two devices
+    // voiding the same sale at once can't restore its stock twice.
     suspend fun voidTransaction(transaction: TransactionRecord) = withContext(Dispatchers.IO) {
-        Log.d(TAG, "Voiding transaction id=${transaction.id}")
-        val wasAlreadyVoided = transaction.status == "VOIDED"
-
-        val itemDocs = db.collection(TRANSACTION_ITEMS)
+        requireSynced(transaction.id)
+        val items = db.collection(TRANSACTION_ITEMS)
             .whereEqualTo("transactionId", transaction.id).get().await()
-        val items = itemDocs.documents.mapNotNull { it.toTransactionItem() }
+            .documents.mapNotNull { it.toTransactionItem() }
+        val restore = baseQuantities(items)
+        val txRef = db.collection(TRANSACTIONS).document("${transaction.id}")
+        val productRefs = restore.keys.associateWith { db.collection(PRODUCTS).document("$it") }
 
-        val batch = db.batch()
-        batch.update(db.collection(TRANSACTIONS).document("${transaction.id}"), "status", "VOIDED")
-
-        // Restore supply if the transaction was active (not already voided)
-        if (!wasAlreadyVoided && items.isNotEmpty()) {
-            applySupplyRestoration(batch, items.map { it.productId to (it.quantity * it.multiplier) })
+        val voided = withServerTimeout {
+            db.runTransaction { txn ->
+                val snap = txn.get(txRef)
+                if (!snap.exists() || snap.getString("status") == "VOIDED") return@runTransaction false
+                val tracked = trackedProducts(txn, productRefs) // all reads before any write
+                txn.update(txRef, "status", "VOIDED")
+                tracked.forEach { (pId, ref) ->
+                    txn.update(ref, "supplyCount", FieldValue.increment(restore.getValue(pId)))
+                }
+                true
+            }.await()
         }
-
-        batch.commit().await()
-        Log.i(TAG, "Successfully voided transaction ${transaction.id}")
-
-        // Also update Google Sheets: set Status → VOIDED
-        sheetSyncManager.enqueueStatusUpdate(transaction.id, "VOIDED")
+        if (voided) sheetSyncManager.enqueueStatusUpdate(transaction.id, "VOIDED")
     }
 
-    // ── Delete Transaction ── (delete items + delete tx + restore supply if active, atomically)
+    // ── Delete Transaction ── (delete items + tx + restore supply if it was active)
+    // Same transaction-based guard as void, so a concurrent void + delete can't double-restore.
     suspend fun deleteTransactionWithStockRestore(transaction: TransactionRecord) =
         withContext(Dispatchers.IO) {
-            val itemDocs = db.collection(TRANSACTION_ITEMS)
-                .whereEqualTo("transactionId", transaction.id).get().await()
-            val items = itemDocs.documents.mapNotNull { it.toTransactionItem() }
-
-            val batch = db.batch()
-            itemDocs.documents.forEach { batch.delete(it.reference) }
-            batch.delete(db.collection(TRANSACTIONS).document("${transaction.id}"))
-
-            // Restore supply if the deleted transaction was active
-            if (transaction.status != "VOIDED" && items.isNotEmpty()) {
-                applySupplyRestoration(batch, items.map { it.productId to (it.quantity * it.multiplier) })
+            if (transaction.id < 0) {
+                // Still in the offline queue — just drop it locally (items cascade).
+                pendingDao.deleteById(-transaction.id.toLong())
+                return@withContext
             }
+            val itemDocs = db.collection(TRANSACTION_ITEMS)
+                .whereEqualTo("transactionId", transaction.id).get().await().documents
+            val restore = baseQuantities(itemDocs.mapNotNull { it.toTransactionItem() })
+            val txRef = db.collection(TRANSACTIONS).document("${transaction.id}")
+            val productRefs = restore.keys.associateWith { db.collection(PRODUCTS).document("$it") }
 
-            batch.commit().await()
+            withServerTimeout {
+                db.runTransaction { txn ->
+                    val snap = txn.get(txRef)
+                    val wasActive = snap.exists() && snap.getString("status") != "VOIDED"
+                    val tracked = if (wasActive) trackedProducts(txn, productRefs) else emptyMap()
+                    itemDocs.forEach { txn.delete(it.reference) }
+                    if (snap.exists()) txn.delete(txRef)
+                    tracked.forEach { (pId, ref) ->
+                        txn.update(ref, "supplyCount", FieldValue.increment(restore.getValue(pId)))
+                    }
+                    true
+                }.await()
+            }
         }
 
-    private suspend fun applySupplyDeduction(
-        batch: WriteBatch,
-        itemPairs: List<Pair<Int, Double>> // (productId, totalBaseQuantity = quantity * multiplier)
-    ) {
-        val deductions = itemPairs.groupBy({ it.first }, { it.second })
+    /** Total base-unit quantity (quantity × multiplier) per real product id. */
+    private fun baseQuantities(items: List<TransactionItem>): Map<Int, Double> =
+        items.filter { it.productId > 0 }
+            .groupBy({ it.productId }, { it.quantity * it.multiplier })
             .mapValues { (_, units) -> units.sum() }
 
-        for ((pId, deduction) in deductions) {
-            if (pId <= 0) continue
-            try {
-                val productRef = db.collection(PRODUCTS).document("$pId")
-                val prodSnap = productRef.get().await()
-                val currentSupply = prodSnap.getDouble("supplyCount") ?: prodSnap.getLong("supplyCount")?.toDouble()
-                if (currentSupply != null) {
-                    val newSupply = (currentSupply - deduction).coerceAtLeast(0.0)
-                    batch.update(productRef, "supplyCount", newSupply)
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to deduct supply for product $pId", e)
-            }
-        }
+    /** Products (inside a Firestore transaction) that exist and have stock tracking on. */
+    private fun trackedProducts(
+        txn: com.google.firebase.firestore.Transaction,
+        refs: Map<Int, DocumentReference>
+    ): Map<Int, DocumentReference> = refs.filter { (_, ref) ->
+        val snap = txn.get(ref)
+        snap.exists() && snap.get("supplyCount") != null
     }
 
-    private suspend fun applySupplyRestoration(
+    /**
+     * Adds `sign × quantity` to each tracked product's supplyCount using FieldValue.increment,
+     * so two devices selling the same product at once both land. Products without stock
+     * tracking (supplyCount null) or that no longer exist are skipped. Stock may now go below
+     * zero when more is sold than recorded — that's shown rather than silently clamped.
+     */
+    private suspend fun applySupplyChange(
         batch: WriteBatch,
-        itemPairs: List<Pair<Int, Double>> // (productId, totalBaseQuantity = quantity * multiplier)
+        quantities: Map<Int, Double>,
+        sign: Double
     ) {
-        val restorations = itemPairs.groupBy({ it.first }, { it.second })
-            .mapValues { (_, units) -> units.sum() }
-
-        for ((pId, restoration) in restorations) {
-            if (pId <= 0) continue
-            try {
-                val productRef = db.collection(PRODUCTS).document("$pId")
-                val prodSnap = productRef.get().await()
-                val currentSupply = prodSnap.getDouble("supplyCount") ?: prodSnap.getLong("supplyCount")?.toDouble()
-                if (currentSupply != null) {
-                    val newSupply = currentSupply + restoration
-                    batch.update(productRef, "supplyCount", newSupply)
-                }
+        for ((pId, qty) in quantities) {
+            val productRef = db.collection(PRODUCTS).document("$pId")
+            val tracked = try {
+                val snap = productRef.get().await()
+                snap.exists() && snap.get("supplyCount") != null
             } catch (e: Exception) {
-                Log.w(TAG, "Failed to restore supply for product $pId", e)
+                Log.w(TAG, "Couldn't check stock tracking for product $pId", e)
+                false
             }
+            if (tracked) batch.update(productRef, "supplyCount", FieldValue.increment(sign * qty))
         }
     }
 
@@ -830,13 +806,14 @@ class FirestorePOSRepository(
     }
 
     // ── Clear All Data (Settings) ── (batched in chunks; Firestore caps a batch at 500 writes)
+    // Every collection with an id counter must be listed here: counters are deleted too, so a
+    // collection left behind would get ids restarting at 1 and overwrite its old documents.
     suspend fun clearAllData(): Int = withContext(Dispatchers.IO) {
         // First clear local pending queue so they don't sync back up
         pendingDao.clearAllPending()
 
         var deleted = 0
-        val collections = listOf(TRANSACTION_ITEMS, VARIATIONS, TRANSACTIONS, PRODUCTS, CATEGORIES, COUNTERS, CASH_OUTS, BORROWS)
-        for (col in collections) {
+        for (col in DATA_COLLECTIONS + COUNTERS) {
             val docs = db.collection(col).get().await().documents
             docs.chunked(400).forEach { chunk ->
                 val batch = db.batch()
@@ -850,12 +827,7 @@ class FirestorePOSRepository(
 
     // ── Count All Records (Settings sync) ──
     suspend fun countAllRecords(): Int = withContext(Dispatchers.IO) {
-        var total = 0
-        val collections = listOf(PRODUCTS, VARIATIONS, CATEGORIES, TRANSACTIONS, TRANSACTION_ITEMS, CASH_OUTS, BORROWS)
-        for (col in collections) {
-            total += db.collection(col).get().await().size()
-        }
-        total
+        DATA_COLLECTIONS.sumOf { db.collection(it).get().await().size() }
     }
 
     // ── ID Generator ──
@@ -863,47 +835,60 @@ class FirestorePOSRepository(
     private suspend fun nextId(collection: String): Int = reserveIds(collection, 1).first()
 
     /**
-     * Counts how many transactions already exist for today (shop timezone).
-     * Used to compute the daily order number (#N) for Google Sheets.
+     * Daily order number (#N) for Google Sheets: how many sales exist on [timestamp]'s shop
+     * day up to and including it. Computed after the sale is saved and keyed on timestamp,
+     * so two devices selling at the same moment still get distinct, ordered numbers.
      */
-    private suspend fun countTodayTransactions(): Int = withContext(Dispatchers.IO) {
-        try {
-            val cal = Calendar.getInstance(TimeZone.getTimeZone(SHEET_TIMEZONE))
-            cal.set(Calendar.HOUR_OF_DAY, 0)
-            cal.set(Calendar.MINUTE, 0)
-            cal.set(Calendar.SECOND, 0)
-            cal.set(Calendar.MILLISECOND, 0)
-            val startOfDay = cal.timeInMillis
-
-            cal.add(Calendar.DAY_OF_MONTH, 1)
-            val endOfDay = cal.timeInMillis
-
-            val result = db.collection(TRANSACTIONS)
-                .whereGreaterThanOrEqualTo("timestamp", startOfDay)
-                .whereLessThan("timestamp", endOfDay)
-                .get(com.google.firebase.firestore.Source.SERVER)
-                .await()
-            result.size()
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to count today's transactions: ${e.message}")
-            0
-        }
+    private suspend fun dailyOrderNumber(timestamp: Long): Int = try {
+        db.collection(TRANSACTIONS)
+            .whereGreaterThanOrEqualTo("timestamp", shopDayStart(timestamp))
+            .whereLessThanOrEqualTo("timestamp", timestamp)
+            .get(Source.SERVER)
+            .await()
+            .size()
+    } catch (e: Exception) {
+        Log.w(TAG, "Failed to compute daily order number: ${e.message}")
+        0
     }
 
     // Reserves a contiguous block of [count] ids in a single atomic transaction and returns them.
+    // Throws if the server can't be reached within SERVER_TIMEOUT_MS.
     private suspend fun reserveIds(collection: String, count: Int): List<Int> =
         withContext(Dispatchers.IO) {
             if (count <= 0) return@withContext emptyList()
             val counterRef = db.collection(COUNTERS).document(collection)
-            val end = db.runTransaction { txn ->
-                val current = txn.get(counterRef).getLong("value") ?: 0L
-                val newValue = current + count
-                txn.set(counterRef, mapOf("value" to newValue))
-                newValue
-            }.await()
+            val end = withServerTimeout {
+                db.runTransaction { txn ->
+                    val current = txn.get(counterRef).getLong("value") ?: 0L
+                    val newValue = current + count
+                    txn.set(counterRef, mapOf("value" to newValue))
+                    newValue
+                }.await()
+            }
             val start = (end - count + 1).toInt()
             (start..end.toInt()).toList()
         }
+
+    /** Like [reserveIds] but returns null when offline or the server doesn't answer. */
+    private suspend fun reserveIdsOrNull(collection: String, count: Int): List<Int>? {
+        if (!networkMonitor.isOnline.value) return null
+        return try {
+            reserveIds(collection, count)
+        } catch (e: Exception) {
+            Log.w(TAG, "Couldn't reserve ids for $collection — saving offline instead", e)
+            null
+        }
+    }
+
+    private suspend fun <T> withServerTimeout(block: suspend () -> T): T = try {
+        withTimeout(SERVER_TIMEOUT_MS) { block() }
+    } catch (e: TimeoutCancellationException) {
+        throw IOException("Couldn't reach the server. Check the internet connection and try again.")
+    }
+
+    private fun requireSynced(id: Int) {
+        if (id < 0) throw PendingSyncException()
+    }
 
     // ── Collection Names ──
     companion object {
@@ -918,7 +903,15 @@ class FirestorePOSRepository(
         private const val CASH_OUTS = "cash_outs"
         private const val BORROWS = "borrows"
         private const val OPERATIONAL_EXPENSES = "operational_expenses"
-        private const val SHEET_TIMEZONE = "Asia/Manila"
+
+        /** Every collection holding business records (settings/PINs deliberately excluded). */
+        private val DATA_COLLECTIONS = listOf(
+            TRANSACTION_ITEMS, VARIATIONS, TRANSACTIONS, PRODUCTS, CATEGORIES,
+            CASH_OUTS, BORROWS, OPERATIONAL_EXPENSES
+        )
+
+        private const val SERVER_TIMEOUT_MS = 8_000L
+        private const val RETRY_INTERVAL_MS = 120_000L
 
         private const val RECENT_TRANSACTIONS_LIMIT: Long = 3000
         private const val RECENT_TRANSACTION_ITEMS_LIMIT: Long = 10000
@@ -926,14 +919,21 @@ class FirestorePOSRepository(
         private const val RECENT_BORROWS_LIMIT: Long = 3000
         private const val RECENT_OPERATIONAL_EXPENSES_LIMIT: Long = 3000
 
-        // ── Google Sheets payload builder ──────────────────────────────────
+        /** Start (00:00 shop time) of the shop day containing [timestamp]. */
+        fun shopDayStart(timestamp: Long): Long = shopCalendar().apply {
+            timeInMillis = timestamp
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
 
-        private val sheetTimeFormatter = SimpleDateFormat("hh:mm a", Locale.getDefault()).apply {
-            timeZone = TimeZone.getTimeZone(SHEET_TIMEZONE)
-        }
-        private val sheetDateFormatter = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).apply {
-            timeZone = TimeZone.getTimeZone(SHEET_TIMEZONE)
-        }
+        /** "1.5" for fractional kilos, "2" for whole units — never truncates. */
+        fun formatQuantity(qty: Double): String =
+            if (qty == Math.floor(qty)) qty.toLong().toString()
+            else String.format(Locale.US, "%.3f", qty).trimEnd('0').trimEnd('.')
+
+        // ── Google Sheets payload builder ──────────────────────────────────
 
         /**
          * Builds a JSON payload for the Google Apps Script web app that writes
@@ -944,24 +944,52 @@ class FirestorePOSRepository(
             items: List<TransactionItem>,
             dailyOrderNumber: Int = 0
         ): JSONObject {
+            // Created per call: SimpleDateFormat isn't thread-safe and this runs on IO threads.
+            val timeFormatter = shopDateFormat("hh:mm a")
+            val dateFormatter = shopDateFormat("yyyy-MM-dd")
             val itemSummary = items.joinToString(", ") { item ->
-                "${item.quantity.toLong()}× ${item.productName} (${item.variationName})"
+                "${formatQuantity(item.quantity)}× ${item.productName} (${item.variationName})"
             }
             val totalQty = items.sumOf { it.quantity }
 
             return JSONObject().apply {
-                put("date", sheetDateFormatter.format(Date(transaction.timestamp)))
-                put("time", sheetTimeFormatter.format(Date(transaction.timestamp)))
+                put("date", dateFormatter.format(Date(transaction.timestamp)))
+                put("time", timeFormatter.format(Date(transaction.timestamp)))
                 put("orderNumber", if (dailyOrderNumber > 0) "#$dailyOrderNumber" else "—")
                 put("customer", transaction.customerName ?: "")
                 put("status", transaction.status)
                 put("items", itemSummary)
-                put("quantity", totalQty.toLong())
+                if (totalQty == Math.floor(totalQty)) put("quantity", totalQty.toLong())
+                else put("quantity", totalQty)
                 put("total", transaction.totalAmount.roundToCentavos())
             }
         }
     }
 }
+
+// ── Pending (Room) → Entity Mappers ── negative ids mark records still in the offline queue.
+
+private fun PendingTransactionEntity.toRecord() = TransactionRecord(
+    id = -localId.toInt(),
+    customerName = customerName,
+    timestamp = createdAt,
+    status = status,
+    subtotal = subtotal,
+    tax = tax,
+    discount = discount,
+    totalAmount = totalAmount
+)
+
+private fun PendingTransactionItemEntity.toItem() = TransactionItem(
+    id = -localId.toInt(),
+    transactionId = -pendingTransactionLocalId.toInt(),
+    productId = productId,
+    productName = productName,
+    variationName = variationName,
+    price = price,
+    quantity = quantity,
+    multiplier = multiplier
+)
 
 // ── Firestore Document → Entity Mappers ──
 

@@ -53,6 +53,24 @@ interface PendingTransactionDao {
     @Query("SELECT COUNT(*) FROM pending_transactions WHERE synced_at IS NULL")
     fun pendingCount(): Flow<Int>
 
+    // Live views of queued records, merged into the Firestore lists so offline entries are
+    // visible right away instead of looking like they failed (and getting re-entered).
+    @Query("SELECT * FROM pending_transactions WHERE synced_at IS NULL")
+    fun observePendingTransactions(): Flow<List<PendingTransactionEntity>>
+
+    @Query("""
+        SELECT i.* FROM pending_transaction_items i
+        JOIN pending_transactions t ON t.localId = i.pending_tx_local_id
+        WHERE t.synced_at IS NULL
+    """)
+    fun observePendingTransactionItems(): Flow<List<PendingTransactionItemEntity>>
+
+    @Query("SELECT * FROM pending_cash_outs WHERE synced_at IS NULL")
+    fun observePendingCashOuts(): Flow<List<PendingCashOutEntity>>
+
+    @Query("SELECT * FROM pending_operational_expenses WHERE synced_at IS NULL")
+    fun observePendingOperationalExpenses(): Flow<List<PendingOperationalExpenseEntity>>
+
     // ── Housekeeping ──
 
     /** Delete synced transactions older than [beforeMillis] to keep the table lean. */
