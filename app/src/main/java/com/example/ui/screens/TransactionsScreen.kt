@@ -229,7 +229,7 @@ fun TransactionsScreenContent(
     val itemsByTxId = remember(allItems) { allItems.groupBy { it.transactionId } }
     val unpaidByCustomer = remember(allTxs) {
         allTxs.filter { it.status == "UNPAID" && !it.customerName.isNullOrBlank() }
-            .groupBy { it.customerName.orEmpty() }
+            .groupBy { it.customerName.orEmpty().trim().lowercase(Locale.ROOT) }
     }
 
     val displayedTxs = remember(filteredTxs, sortOrder) {
@@ -552,7 +552,7 @@ fun TransactionsScreenContent(
                                 key = { "side_cust_$it" },
                                 contentType = { "side_customer_row" }
                             ) { customer ->
-                                val custTxs = unpaidByCustomer[customer].orEmpty()
+                                val custTxs = unpaidByCustomer[customer.trim().lowercase(Locale.ROOT)].orEmpty()
                                 val debt = custTxs.sumOf { it.totalAmount }
                                 Card(
                                     modifier = Modifier
@@ -865,22 +865,37 @@ private fun CustomerUtangDialog(
 
     val nowMs = remember(allTxs) { System.currentTimeMillis() }
     val itemsByTxId = remember(allItems) { allItems.groupBy { it.transactionId } }
+    // Group named customers case-insensitively & trimmed (matching the owner web portal).
     val allByCustomer = remember(allTxs) {
         allTxs.filter { !it.customerName.isNullOrBlank() && it.status != "VOIDED" }
-            .groupBy { it.customerName.orEmpty() }
+            .groupBy { it.customerName.orEmpty().trim().lowercase(Locale.ROOT) }
     }
     val unpaidByCustomer = remember(allByCustomer) {
         allByCustomer.mapValues { (_, list) -> list.filter { it.status == "UNPAID" } }
     }
-    val allKnownCustomers = remember(unpaidCustomers, allByCustomer) {
-        (unpaidCustomers + allByCustomer.keys).distinct().sortedWith(
+    val displayNameByKey = remember(allByCustomer, unpaidCustomers) {
+        val map = LinkedHashMap<String, String>()
+        for (name in unpaidCustomers) {
+            val clean = name.trim()
+            if (clean.isNotEmpty()) map[clean.lowercase(Locale.ROOT)] = clean
+        }
+        for ((key, txs) in allByCustomer) {
+            val latest = txs.maxByOrNull { it.timestamp }?.customerName?.trim()
+            if (!latest.isNullOrEmpty()) map[key] = latest
+        }
+        map
+    }
+    val allKnownCustomerKeys = remember(displayNameByKey, unpaidByCustomer) {
+        displayNameByKey.keys.sortedWith(
             compareByDescending<String> { unpaidByCustomer[it].orEmpty().sumOf { tx -> tx.totalAmount } }
-                .thenBy { it.lowercase(Locale.ROOT) }
+                .thenBy { displayNameByKey[it].orEmpty().lowercase(Locale.ROOT) }
         )
     }
-    val searchResults = remember(allKnownCustomers, customerSearchQuery) {
-        if (customerSearchQuery.isBlank()) allKnownCustomers
-        else allKnownCustomers.filter { it.contains(customerSearchQuery, ignoreCase = true) }
+    val searchResults = remember(allKnownCustomerKeys, displayNameByKey, customerSearchQuery) {
+        if (customerSearchQuery.isBlank()) allKnownCustomerKeys
+        else allKnownCustomerKeys.filter { key ->
+            displayNameByKey[key].orEmpty().contains(customerSearchQuery, ignoreCase = true)
+        }
     }
 
     Dialog(onDismissRequest = onDismiss) {
@@ -968,9 +983,10 @@ private fun CustomerUtangDialog(
                                 items = searchResults,
                                 key = { "dlg_cust_$it" },
                                 contentType = { "dialog_customer_row" }
-                            ) { customer ->
-                                val customerUnpaid = unpaidByCustomer[customer].orEmpty()
-                                val customerPaidCount = allByCustomer[customer].orEmpty().count { it.status == "PAID" }
+                            ) { customerKey ->
+                                val customerLabel = displayNameByKey[customerKey] ?: customerKey
+                                val customerUnpaid = unpaidByCustomer[customerKey].orEmpty()
+                                val customerPaidCount = allByCustomer[customerKey].orEmpty().count { it.status == "PAID" }
                                 val totalDebt = customerUnpaid.sumOf { it.totalAmount }
                                 val oldest = customerUnpaid.maxOfOrNull {
                                     ((nowMs - it.timestamp) / (1000 * 60 * 60 * 24)).toInt()
@@ -979,7 +995,7 @@ private fun CustomerUtangDialog(
                                 Card(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .pressScale(onClick = { selectedCustomer = customer }),
+                                        .pressScale(onClick = { selectedCustomer = customerLabel }),
                                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                                     shape = MaterialTheme.shapes.small,
                                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
@@ -992,7 +1008,7 @@ private fun CustomerUtangDialog(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text(customer, style = MaterialTheme.typography.titleSmall)
+                                            Text(customerLabel, style = MaterialTheme.typography.titleSmall)
                                             Spacer(Modifier.height(2.dp))
                                             Text(
                                                 text = if (customerUnpaid.isNotEmpty()) {
@@ -1015,7 +1031,8 @@ private fun CustomerUtangDialog(
                         }
                     }
                 } else {
-                    val customerAll = allByCustomer[currentCustomer].orEmpty()
+                    val currentCustomerKey = currentCustomer.trim().lowercase(Locale.ROOT)
+                    val customerAll = allByCustomer[currentCustomerKey].orEmpty()
                     val customerUnpaid = remember(customerAll) { customerAll.filter { it.status == "UNPAID" } }
                     val customerPaid = remember(customerAll) { customerAll.filter { it.status == "PAID" } }
                     val totalDebt = customerUnpaid.sumOf { it.totalAmount }

@@ -1342,15 +1342,20 @@ class POSViewModel(
         initialValue = emptyList()
     )
 
-    // Unique customer list for unpaid tracking
+    // Unique customer list for unpaid tracking (case-insensitive, trimmed, latest capitalization)
     val unpaidCustomers = transactions.map { txList ->
-        val unique = HashSet<String>()
+        val byKey = LinkedHashMap<String, Pair<Long, String>>()
         for (tx in txList) {
             if (tx.status == "UNPAID" && !tx.customerName.isNullOrBlank()) {
-                unique.add(tx.customerName)
+                val clean = tx.customerName.trim()
+                val key = clean.lowercase(Locale.ROOT)
+                val existing = byKey[key]
+                if (existing == null || tx.timestamp >= existing.first) {
+                    byKey[key] = tx.timestamp to clean
+                }
             }
         }
-        unique.sorted()
+        byKey.values.map { it.second }.sortedBy { it.lowercase(Locale.ROOT) }
     }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),

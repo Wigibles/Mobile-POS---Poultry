@@ -1105,14 +1105,23 @@ class SupabasePOSRepository(
     suspend fun getUnpaidCustomerNames(): List<String> = withContext(Dispatchers.IO) {
         val rows = fetchPages<CustomerNameRow>(Int.MAX_VALUE) { from, to ->
             supabase.from(TRANSACTIONS).select(Columns.list("customer_name")) {
-                filter { eq("status", "UNPAID") }
+                filter {
+                    neq("status", "VOIDED")
+                    neq("customer_name", "")
+                }
                 order("id", Order.ASCENDING)
                 range(from, to)
             }.decodeList()
         }
-        rows.mapNotNull { it.customerName?.takeIf(String::isNotBlank) }
-            .distinct()
-            .sorted()
+        // Group case-insensitively & trimmed, keeping the most recent capitalization
+        // (rows are ordered ascending by id, so later entries overwrite earlier ones).
+        val byKey = LinkedHashMap<String, String>()
+        for (row in rows) {
+            val clean = row.customerName?.trim().orEmpty()
+            if (clean.isEmpty()) continue
+            byKey[clean.lowercase(Locale.ROOT)] = clean
+        }
+        byKey.values.sortedBy { it.lowercase(Locale.ROOT) }
     }
 
     // ── Admin settings ──────────────────────────────────────────────────────
