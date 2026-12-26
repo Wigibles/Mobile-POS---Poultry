@@ -9,33 +9,41 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.BorrowEntry
 import com.example.data.CashOutEntry
 import com.example.data.OperationalExpense
 import com.example.data.Role
 import com.example.data.TimeHorizon
 import com.example.data.shopDateFormat
 import com.example.ui.theme.*
+import com.example.viewmodel.BorrowStats
 import com.example.viewmodel.CapitalRecoveryOverview
 import com.example.viewmodel.OperationalCycleSummary
 import com.example.viewmodel.OperationalDailySummary
@@ -43,531 +51,107 @@ import com.example.viewmodel.OperationalReportSummary
 import com.example.viewmodel.POSViewModel
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
-import java.util.*
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CashLogScreen(viewModel: POSViewModel, modifier: Modifier = Modifier) {
-    var activeTab by remember { mutableStateOf("EMPLOYEE") } // EMPLOYEE, OPERATIONAL
+    var activeTab by rememberSaveable { mutableStateOf("EMPLOYEE") } // EMPLOYEE, BORROWS, OPERATIONAL
 
-    // ── Employee Expenses state ──
-    val entries by viewModel.filteredCashOutEntries.collectAsState()
-    val allEntries by viewModel.cashOutEntries.collectAsState()
-    val todayTotal by viewModel.todayExpenseTotal.collectAsState()
-    val dateFilter by viewModel.cashLogDateFilter.collectAsState()
-    val isSavingExpense by viewModel.isSavingCashOut.collectAsState()
+    val entries by viewModel.filteredCashOutEntries.collectAsStateWithLifecycle()
+    val allEntries by viewModel.cashOutEntries.collectAsStateWithLifecycle()
+    val todayTotal by viewModel.todayExpenseTotal.collectAsStateWithLifecycle()
+    val dateFilter by viewModel.cashLogDateFilter.collectAsStateWithLifecycle()
+    val isSavingExpense by viewModel.isSavingCashOut.collectAsStateWithLifecycle()
 
-    // ── Store Operational state ──
-    val operationalReport by viewModel.operationalReport.collectAsState()
-    val operationalHorizon by viewModel.operationalHorizon.collectAsState()
-    val operationalCustomStartDate by viewModel.operationalCustomStartDate.collectAsState()
-    val operationalCustomEndDate by viewModel.operationalCustomEndDate.collectAsState()
-    val isSavingOperational by viewModel.isSavingOperationalExpense.collectAsState()
-    val operationalCycles by viewModel.operationalCycles.collectAsState()
-    val capitalRecoveryOverview by viewModel.capitalRecoveryOverview.collectAsState()
+    val borrowEntries by viewModel.borrowEntries.collectAsStateWithLifecycle()
+    val borrowStats by viewModel.borrowStats.collectAsStateWithLifecycle()
+    val isSavingBorrow by viewModel.isSavingBorrow.collectAsStateWithLifecycle()
 
-    val currentRole by viewModel.currentRole.collectAsState()
-    val currentCashierName by viewModel.currentCashierName.collectAsState()
+    val operationalReport by viewModel.operationalReport.collectAsStateWithLifecycle()
+    val operationalHorizon by viewModel.operationalHorizon.collectAsStateWithLifecycle()
+    val operationalCustomStartDate by viewModel.operationalCustomStartDate.collectAsStateWithLifecycle()
+    val operationalCustomEndDate by viewModel.operationalCustomEndDate.collectAsStateWithLifecycle()
+    val isSavingOperational by viewModel.isSavingOperationalExpense.collectAsStateWithLifecycle()
+    val operationalCycles by viewModel.operationalCycles.collectAsStateWithLifecycle()
+    val capitalRecoveryOverview by viewModel.capitalRecoveryOverview.collectAsStateWithLifecycle()
+
+    val currentRole by viewModel.currentRole.collectAsStateWithLifecycle()
+    val currentCashierName by viewModel.currentCashierName.collectAsStateWithLifecycle()
+    val isLoading by viewModel.isCashLogLoading.collectAsStateWithLifecycle()
+    val lastDataError by viewModel.lastDataError.collectAsStateWithLifecycle()
+
     val isAdmin = currentRole == Role.ADMIN
-
-    val currencyFormatter = remember { NumberFormat.getCurrencyInstance(Locale.forLanguageTag("en-PH")) }
-    val sdf = remember { SimpleDateFormat("MMM dd, yyyy - h:mm a", Locale.getDefault()) }
     val dateOnlyFormat = remember { shopDateFormat("yyyy-MM-dd") }
-    val dateSpanFormat = remember { SimpleDateFormat("MMM d, yyyy", Locale.getDefault()) }
 
     val availableDates = remember(allEntries) {
         allEntries.map { dateOnlyFormat.format(Date(it.timestamp)) }.distinct().sortedDescending()
     }
 
-    var showDatePicker by remember { mutableStateOf(false) }
+    var showDatePicker by rememberSaveable { mutableStateOf(false) }
     val datePickerState = rememberDatePickerState(selectableDates = object : SelectableDates {
         override fun isSelectableDate(utcTimeMillis: Long): Boolean =
             availableDates.contains(dateOnlyFormat.format(Date(utcTimeMillis)))
         override fun isSelectableYear(year: Int): Boolean = true
     })
 
-    var showOperationalDateRangePicker by remember { mutableStateOf(false) }
+    var showOperationalDateRangePicker by rememberSaveable { mutableStateOf(false) }
     val operationalDateRangePickerState = rememberDateRangePickerState()
 
-    var showEntryForm by remember { mutableStateOf(false) }
+    var showEntryForm by rememberSaveable { mutableStateOf(false) }
     var editingEntry by remember { mutableStateOf<CashOutEntry?>(null) }
     var entryToDelete by remember { mutableStateOf<CashOutEntry?>(null) }
 
-    var showOperationalForm by remember { mutableStateOf(false) }
+    var showBorrowForm by rememberSaveable { mutableStateOf(false) }
+    var editingBorrow by remember { mutableStateOf<BorrowEntry?>(null) }
+    var borrowToDelete by remember { mutableStateOf<BorrowEntry?>(null) }
+
+    var showOperationalForm by rememberSaveable { mutableStateOf(false) }
     var editingOperationalEntry by remember { mutableStateOf<OperationalExpense?>(null) }
     var operationalEntryToDelete by remember { mutableStateOf<OperationalExpense?>(null) }
 
-    var showPeriodBreakdown by remember { mutableStateOf(false) }
-    var showAllCycles by remember { mutableStateOf(false) }
-
-    // A cashier never lands on the admin-only Store Operational tab (e.g. after an admin logs out).
+    // Ensure a cashier never lands on admin-only tabs.
     LaunchedEffect(isAdmin) { if (!isAdmin) activeTab = "EMPLOYEE" }
 
-    fun canModify(entry: CashOutEntry) =
-        isAdmin || (currentRole == Role.CASHIER && entry.cashierName == currentCashierName)
+    CashLogScreenContent(
+        activeTab = activeTab,
+        isAdmin = isAdmin,
+        currentRole = currentRole,
+        currentCashierName = currentCashierName,
+        entries = entries,
+        allEntriesCount = allEntries.size,
+        todayTotal = todayTotal,
+        dateFilter = dateFilter,
+        operationalReport = operationalReport,
+        operationalHorizon = operationalHorizon,
+        operationalCustomStartDate = operationalCustomStartDate,
+        operationalCustomEndDate = operationalCustomEndDate,
+        operationalCycles = operationalCycles,
+        capitalRecoveryOverview = capitalRecoveryOverview,
+        isLoading = isLoading,
+        errorMessage = lastDataError,
+        onSelectTab = { activeTab = it },
+        onOpenDatePicker = { showDatePicker = true },
+        onClearDateFilter = { viewModel.setCashLogDateFilter(null) },
+        onAddCashOut = { editingEntry = null; showEntryForm = true },
+        onEditCashOut = { editingEntry = it; showEntryForm = true },
+        onDeleteCashOut = { entryToDelete = it },
+        onSelectOperationalHorizon = { viewModel.setOperationalFilter(it) },
+        onOpenOperationalDateRange = { showOperationalDateRangePicker = true },
+        onAddOperationalExpense = { editingOperationalEntry = null; showOperationalForm = true },
+        onEditOperationalExpense = { editingOperationalEntry = it; showOperationalForm = true },
+        onDeleteOperationalExpense = { operationalEntryToDelete = it },
+        onRetryLoad = { viewModel.retryLoadData() },
+        borrowEntries = borrowEntries,
+        borrowStats = borrowStats,
+        onAddBorrow = { editingBorrow = null; showBorrowForm = true },
+        onEditBorrow = { editingBorrow = it; showBorrowForm = true },
+        onMarkBorrowReturned = { viewModel.markBorrowReturned(it) },
+        onDeleteBorrow = { borrowToDelete = it },
+        modifier = modifier
+    )
 
-    Box(modifier = modifier.fillMaxSize().background(BackgroundLight)) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            Text(
-                text = "Expenses & Operations",
-                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold, color = TextDark),
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-            )
-
-            // ── Employee Expenses / Store Operational Toggle ──
-            // Store Operational (capital, profit, store expenses) is the owner's view — admin only.
-            if (isAdmin) Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
-                    .clip(ShapeXL)
-                    .background(SurfaceContainer)
-                    .padding(4.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(ShapeLG)
-                        .background(if (activeTab == "EMPLOYEE") SurfaceLight else Color.Transparent)
-                        .clickable { activeTab = "EMPLOYEE" }
-                        .padding(vertical = 12.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        "Employee Expenses",
-                        fontSize = 13.sp,
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontWeight = FontWeight.Bold,
-                            color = if (activeTab == "EMPLOYEE") BrandPrimary else TextMuted
-                        )
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(ShapeLG)
-                        .background(if (activeTab == "OPERATIONAL") SurfaceLight else Color.Transparent)
-                        .clickable { activeTab = "OPERATIONAL" }
-                        .padding(vertical = 12.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        "Store Operational",
-                        fontSize = 13.sp,
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontWeight = FontWeight.Bold,
-                            color = if (activeTab == "OPERATIONAL") BrandPrimary else TextMuted
-                        )
-                    )
-                }
-            }
-
-            if (activeTab == "EMPLOYEE") {
-                // ── Hero Stat — Today's Employee Expenses ──
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
-                        .shadow(elevation = 8.dp, shape = ShapeXL, clip = false),
-                    colors = CardDefaults.cardColors(containerColor = Color.Transparent),
-                    shape = ShapeXL,
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(Brush.linearGradient(listOf(BrandPrimary, BrandSecondary)))
-                            .padding(20.dp)
-                    ) {
-                        Text("Today's Employee Expenses", style = MaterialTheme.typography.labelLarge.copy(color = Color.White.copy(alpha = 0.85f)))
-                        Spacer(Modifier.height(6.dp))
-                        AnimatedCounterText(
-                            value = todayTotal,
-                            format = { formatPeso(currencyFormatter, it) },
-                            style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold, fontSize = 28.sp),
-                            color = Color.White
-                        )
-                    }
-                }
-
-                // ── Date Filter ──
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    FilterChip(
-                        selected = dateFilter != null,
-                        onClick = { showDatePicker = true },
-                        label = {
-                            val labelStr = if (dateFilter != null) {
-                                try { SimpleDateFormat("MMM dd", Locale.getDefault()).format(dateOnlyFormat.parse(dateFilter!!) ?: Date()) }
-                                catch (_: Exception) { dateFilter ?: "All Dates" }
-                            } else "All Dates"
-                            Text(labelStr, fontSize = 12.sp)
-                        },
-                        leadingIcon = { Icon(Icons.Default.CalendarMonth, null, modifier = Modifier.size(16.dp)) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = BrandPrimary, selectedLabelColor = Color.White,
-                            containerColor = SurfaceContainer, labelColor = TextDark
-                        ),
-                        border = null
-                    )
-                    if (dateFilter != null) {
-                        Spacer(Modifier.width(8.dp))
-                        TextButton(onClick = { viewModel.setCashLogDateFilter(null) }) {
-                            Text("Clear", fontSize = 12.sp, color = ColorUnpaid)
-                        }
-                    }
-                }
-
-                // ── Employee Expense List ──
-                if (entries.isEmpty()) {
-                    Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(Icons.Default.AccountBalanceWallet, contentDescription = null, tint = TextMuted.copy(alpha = 0.4f), modifier = Modifier.size(64.dp))
-                            Spacer(Modifier.height(12.dp))
-                            Text("No employee expenses logged", style = MaterialTheme.typography.bodyMedium.copy(color = TextMuted))
-                        }
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.weight(1f).padding(horizontal = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(top = 4.dp, bottom = 88.dp)
-                    ) {
-                        items(entries) { entry ->
-                            CashOutEntryCard(
-                                entry = entry,
-                                currencyFormatter = currencyFormatter,
-                                dateFormatter = sdf,
-                                canModify = canModify(entry),
-                                onEdit = { editingEntry = entry; showEntryForm = true },
-                                onDelete = { entryToDelete = entry }
-                            )
-                        }
-                    }
-                }
-            } else {
-                // ── STORE OPERATIONAL TAB ──
-                LazyColumn(
-                    modifier = Modifier.weight(1f).padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                    contentPadding = PaddingValues(top = 8.dp, bottom = 100.dp)
-                ) {
-                    // 1. All-Time Headline: Capital Recovery Overview Hero Card
-                    item {
-                        CapitalRecoveryHeroCard(
-                            overview = capitalRecoveryOverview,
-                            currencyFormatter = currencyFormatter
-                        )
-                    }
-
-                    // 2. Collapsible Period Breakdown Toggle
-                    item {
-                        Surface(
-                            color = SurfaceLight,
-                            shape = ShapeLG,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(ShapeLG)
-                                .clickable { showPeriodBreakdown = !showPeriodBreakdown }
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        Icons.Default.CalendarMonth,
-                                        contentDescription = null,
-                                        tint = BrandPrimary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        if (showPeriodBreakdown) "Hide period breakdown" else "View by period (day / week / month)",
-                                        style = MaterialTheme.typography.bodyMedium.copy(
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = BrandPrimary
-                                        )
-                                    )
-                                }
-                                Icon(
-                                    if (showPeriodBreakdown) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                    contentDescription = null,
-                                    tint = BrandPrimary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    if (showPeriodBreakdown) {
-                        // Date Horizon Filter Bar
-                        item {
-                            OperationalDateFilterBar(
-                                selectedHorizon = operationalHorizon,
-                                customStartDate = operationalCustomStartDate,
-                                customEndDate = operationalCustomEndDate,
-                                rangeLabel = operationalReport.rangeLabel,
-                                dateOnlyFormat = dateOnlyFormat,
-                                onSelectHorizon = { horizon ->
-                                    viewModel.setOperationalFilter(horizon)
-                                },
-                                onPickCustomRange = {
-                                    showOperationalDateRangePicker = true
-                                },
-                                onClearFilter = {
-                                    viewModel.setOperationalFilter(TimeHorizon.ALL)
-                                }
-                            )
-                        }
-
-                        // Filtered Period Profitability Hero Card
-                        item {
-                            OperationalHeroCard(
-                                report = operationalReport,
-                                currencyFormatter = currencyFormatter
-                            )
-                        }
-
-                        // 4-Pill Summary KPI Cards
-                        item {
-                            OperationalSummaryTiles(
-                                report = operationalReport,
-                                currencyFormatter = currencyFormatter
-                            )
-                        }
-                    }
-
-                    // 3. Purchase-by-Purchase Breakdown Section
-                    item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                "Purchase-by-Purchase Breakdown",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, color = TextDark)
-                            )
-                            Surface(
-                                color = SurfaceContainer,
-                                shape = ShapeXL
-                            ) {
-                                Text(
-                                    "${operationalCycles.size} purchase(s)",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, color = TextMuted),
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    if (operationalCycles.isEmpty()) {
-                        item {
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = CardDefaults.cardColors(containerColor = SurfaceLight),
-                                shape = ShapeMD
-                            ) {
-                                Box(
-                                    modifier = Modifier.fillMaxWidth().padding(20.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Icon(Icons.Default.Inventory, contentDescription = null, tint = TextMuted.copy(alpha = 0.4f), modifier = Modifier.size(36.dp))
-                                        Spacer(Modifier.height(8.dp))
-                                        Text("No capital cycles logged yet", style = MaterialTheme.typography.bodySmall.copy(color = TextMuted))
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        val visibleCycles = if (showAllCycles) operationalCycles else operationalCycles.take(5)
-                        items(visibleCycles) { cycle ->
-                            CapitalCycleCard(
-                                cycle = cycle,
-                                currencyFormatter = currencyFormatter,
-                                dateFormatter = sdf,
-                                onEdit = {
-                                    editingOperationalEntry = cycle.expense
-                                    showOperationalForm = true
-                                },
-                                onDelete = {
-                                    operationalEntryToDelete = cycle.expense
-                                }
-                            )
-                        }
-
-                        if (!showAllCycles && operationalCycles.size > 5) {
-                            item {
-                                TextButton(
-                                    onClick = { showAllCycles = true },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(
-                                        "Show all ${operationalCycles.size} purchases",
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = BrandPrimary
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // 4. Daily Operations Ledger Table Title & Badge
-                    item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                "Daily Operations Ledger",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, color = TextDark)
-                            )
-                            Surface(
-                                color = SurfaceContainer,
-                                shape = ShapeXL
-                            ) {
-                                Text(
-                                    "${operationalReport.dailySummaries.size} active day(s)",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, color = TextMuted),
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    // 5. Daily Ledger Table
-                    item {
-                        OperationalDailyTable(
-                            dailySummaries = operationalReport.dailySummaries,
-                            currencyFormatter = currencyFormatter,
-                            onEditExpense = { exp ->
-                                editingOperationalEntry = exp
-                                showOperationalForm = true
-                            },
-                            onDeleteExpense = { exp ->
-                                operationalEntryToDelete = exp
-                            }
-                        )
-                    }
-
-                    // 6. Store Operational Expenses Header
-                    item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 2.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                "Store Operational Expenses",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, color = TextDark)
-                            )
-                            TextButton(
-                                onClick = {
-                                    editingOperationalEntry = null
-                                    showOperationalForm = true
-                                },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                            ) {
-                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp), tint = BrandPrimary)
-                                Spacer(Modifier.width(4.dp))
-                                Text("Add Expense", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = BrandPrimary)
-                            }
-                        }
-                    }
-
-                    // 7. Store Operational Expenses Item List
-                    if (operationalReport.filteredStoreExpenses.isEmpty()) {
-                        item {
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = CardDefaults.cardColors(containerColor = SurfaceLight),
-                                shape = ShapeMD
-                            ) {
-                                Box(
-                                    modifier = Modifier.fillMaxWidth().padding(24.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Icon(Icons.Default.LocalShipping, contentDescription = null, tint = TextMuted.copy(alpha = 0.4f), modifier = Modifier.size(44.dp))
-                                        Spacer(Modifier.height(8.dp))
-                                        Text("No store expenses logged in this date range", style = MaterialTheme.typography.bodySmall.copy(color = TextMuted))
-                                        Spacer(Modifier.height(10.dp))
-                                        Button(
-                                            onClick = { editingOperationalEntry = null; showOperationalForm = true },
-                                            colors = ButtonDefaults.buttonColors(containerColor = BrandPrimary),
-                                            shape = ShapeSM
-                                        ) {
-                                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text("Log Store Expense")
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        items(operationalReport.filteredStoreExpenses) { exp ->
-                            OperationalExpenseItemCard(
-                                expense = exp,
-                                currencyFormatter = currencyFormatter,
-                                dateFormatter = sdf,
-                                onEdit = {
-                                    editingOperationalEntry = exp
-                                    showOperationalForm = true
-                                },
-                                onDelete = {
-                                    operationalEntryToDelete = exp
-                                }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // ── Floating Action Button ──
-        FloatingActionButton(
-            onClick = {
-                if (activeTab == "EMPLOYEE") {
-                    editingEntry = null
-                    showEntryForm = true
-                } else {
-                    editingOperationalEntry = null
-                    showOperationalForm = true
-                }
-            },
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(bottom = 20.dp, end = 16.dp),
-            containerColor = BrandPrimary,
-            contentColor = Color.White
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    if (activeTab == "EMPLOYEE") Icons.Default.Add else Icons.Default.LocalShipping,
-                    contentDescription = "Log Expense"
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    if (activeTab == "EMPLOYEE") "Log Expense" else "Log Store Expense",
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
-    }
-
-    // ── Date Picker Dialog for Employee Expenses ──
     if (showDatePicker) {
         DatePickerDialog(
             onDismissRequest = { showDatePicker = false },
@@ -576,7 +160,7 @@ fun CashLogScreen(viewModel: POSViewModel, modifier: Modifier = Modifier) {
                     val selectedMillis = datePickerState.selectedDateMillis
                     viewModel.setCashLogDateFilter(if (selectedMillis != null) dateOnlyFormat.format(Date(selectedMillis)) else null)
                     showDatePicker = false
-                }) { Text("OK") }
+                }) { Text("Apply") }
             },
             dismissButton = {
                 TextButton(onClick = {
@@ -585,11 +169,10 @@ fun CashLogScreen(viewModel: POSViewModel, modifier: Modifier = Modifier) {
                 }) { Text("Clear") }
             }
         ) {
-            DatePicker(state = datePickerState, title = { Text("Select Date") })
+            DatePicker(state = datePickerState, title = { Text("Select Date", modifier = Modifier.padding(start = 24.dp, top = 16.dp)) })
         }
     }
 
-    // ── Date Range Picker Dialog for Store Operations ──
     if (showOperationalDateRangePicker) {
         DatePickerDialog(
             onDismissRequest = { showOperationalDateRangePicker = false },
@@ -608,7 +191,7 @@ fun CashLogScreen(viewModel: POSViewModel, modifier: Modifier = Modifier) {
                         showOperationalDateRangePicker = false
                     },
                     enabled = operationalDateRangePickerState.selectedStartDateMillis != null
-                ) { Text("OK") }
+                ) { Text("Apply") }
             },
             dismissButton = {
                 TextButton(onClick = {
@@ -625,7 +208,6 @@ fun CashLogScreen(viewModel: POSViewModel, modifier: Modifier = Modifier) {
         }
     }
 
-    // ── Employee Expense Add/Edit Dialog with 100 / 200 Quick Options ──
     if (showEntryForm) {
         CashOutEntryFormDialog(
             entry = editingEntry,
@@ -644,27 +226,76 @@ fun CashLogScreen(viewModel: POSViewModel, modifier: Modifier = Modifier) {
         )
     }
 
-    // ── Employee Expense Delete Confirmation ──
     val toDelete = entryToDelete
     if (toDelete != null) {
         AlertDialog(
             onDismissRequest = { entryToDelete = null },
-            icon = { Icon(Icons.Default.Warning, contentDescription = null, tint = ColorUnpaid, modifier = Modifier.size(36.dp)) },
-            title = { Text("Delete Expense?", fontWeight = FontWeight.Bold) },
-            text = { Text("This will permanently delete this expense entry. This action cannot be undone.") },
+            containerColor = MaterialTheme.colorScheme.surface,
+            shape = MaterialTheme.shapes.large,
+            icon = { Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(32.dp)) },
+            title = { Text("Delete Expense?", style = MaterialTheme.typography.titleLarge) },
+            text = { Text("This will permanently delete this employee expense entry. This cannot be undone.") },
             confirmButton = {
                 Button(
                     onClick = { viewModel.deleteCashOutEntry(toDelete); entryToDelete = null },
-                    colors = ButtonDefaults.buttonColors(containerColor = ColorUnpaid)
-                ) { Text("Delete", color = Color.White) }
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Delete") }
             },
             dismissButton = {
-                TextButton(onClick = { entryToDelete = null }) { Text("Cancel") }
+                TextButton(onClick = { entryToDelete = null }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("Cancel")
+                }
             }
         )
     }
 
-    // ── Store Operational Expense Add/Edit Dialog ──
+    if (showBorrowForm) {
+        BorrowEntryFormDialog(
+            entry = editingBorrow,
+            isSaving = isSavingBorrow,
+            onDismiss = { showBorrowForm = false },
+            onSave = { borrowerName, amount, note ->
+                val target = editingBorrow
+                if (target == null) {
+                    viewModel.addBorrowEntry(borrowerName, amount, note) { showBorrowForm = false }
+                } else {
+                    viewModel.updateBorrowEntry(target.copy(borrowerName = borrowerName), amount, note) { showBorrowForm = false }
+                }
+            }
+        )
+    }
+
+    val bToDelete = borrowToDelete
+    if (bToDelete != null) {
+        AlertDialog(
+            onDismissRequest = { borrowToDelete = null },
+            containerColor = MaterialTheme.colorScheme.surface,
+            shape = MaterialTheme.shapes.large,
+            icon = { Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(32.dp)) },
+            title = { Text("Delete Borrow Entry?", style = MaterialTheme.typography.titleLarge) },
+            text = { Text("Permanently remove this borrow record for ${bToDelete.borrowerName}?") },
+            confirmButton = {
+                Button(
+                    onClick = { viewModel.deleteBorrowEntry(bToDelete); borrowToDelete = null },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { borrowToDelete = null }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
     if (showOperationalForm) {
         OperationalExpenseFormDialog(
             entry = editingOperationalEntry,
@@ -681,184 +312,943 @@ fun CashLogScreen(viewModel: POSViewModel, modifier: Modifier = Modifier) {
         )
     }
 
-    // ── Store Operational Expense Delete Confirmation ──
     val opToDelete = operationalEntryToDelete
     if (opToDelete != null) {
         AlertDialog(
             onDismissRequest = { operationalEntryToDelete = null },
-            icon = { Icon(Icons.Default.Warning, contentDescription = null, tint = ColorUnpaid, modifier = Modifier.size(36.dp)) },
-            title = { Text("Delete Store Expense?", fontWeight = FontWeight.Bold) },
-            text = { Text("This will permanently delete this store expense entry.") },
+            containerColor = MaterialTheme.colorScheme.surface,
+            shape = MaterialTheme.shapes.large,
+            icon = { Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(32.dp)) },
+            title = { Text("Delete Store Expense?", style = MaterialTheme.typography.titleLarge) },
+            text = { Text("This will permanently delete this store operational expense entry.") },
             confirmButton = {
                 Button(
                     onClick = { viewModel.deleteOperationalExpense(opToDelete); operationalEntryToDelete = null },
-                    colors = ButtonDefaults.buttonColors(containerColor = ColorUnpaid)
-                ) { Text("Delete", color = Color.White) }
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Delete") }
             },
             dismissButton = {
-                TextButton(onClick = { operationalEntryToDelete = null }) { Text("Cancel") }
+                TextButton(onClick = { operationalEntryToDelete = null }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("Cancel")
+                }
             }
         )
     }
 }
 
-// ── Headline Capital Recovery Hero Card ──
 @Composable
-private fun CapitalRecoveryHeroCard(
-    overview: CapitalRecoveryOverview,
-    currencyFormatter: NumberFormat
+fun CashLogScreenContent(
+    activeTab: String,
+    isAdmin: Boolean,
+    currentRole: Role?,
+    currentCashierName: String?,
+    entries: List<CashOutEntry>,
+    allEntriesCount: Int,
+    todayTotal: Double,
+    dateFilter: String?,
+    operationalReport: OperationalReportSummary,
+    operationalHorizon: TimeHorizon,
+    operationalCustomStartDate: String?,
+    operationalCustomEndDate: String?,
+    operationalCycles: List<OperationalCycleSummary>,
+    capitalRecoveryOverview: CapitalRecoveryOverview,
+    isLoading: Boolean,
+    errorMessage: String?,
+    onSelectTab: (String) -> Unit,
+    onOpenDatePicker: () -> Unit,
+    onClearDateFilter: () -> Unit,
+    onAddCashOut: () -> Unit,
+    onEditCashOut: (CashOutEntry) -> Unit,
+    onDeleteCashOut: (CashOutEntry) -> Unit,
+    onSelectOperationalHorizon: (TimeHorizon) -> Unit,
+    onOpenOperationalDateRange: () -> Unit,
+    onAddOperationalExpense: () -> Unit,
+    onEditOperationalExpense: (OperationalExpense) -> Unit,
+    onDeleteOperationalExpense: (OperationalExpense) -> Unit,
+    onRetryLoad: () -> Unit,
+    modifier: Modifier = Modifier,
+    borrowEntries: List<BorrowEntry> = emptyList(),
+    borrowStats: BorrowStats = BorrowStats(),
+    onAddBorrow: () -> Unit = {},
+    onEditBorrow: (BorrowEntry) -> Unit = {},
+    onMarkBorrowReturned: (BorrowEntry) -> Unit = {},
+    onDeleteBorrow: (BorrowEntry) -> Unit = {}
 ) {
-    val isProfit = overview.isOverallProfitable
-    val hasCycles = overview.totalCycles > 0
+    val currencyFormatter = remember { NumberFormat.getCurrencyInstance(Locale.forLanguageTag("en-PH")) }
+    val sdf = remember { shopDateFormat("MMM dd, yyyy · h:mm a") }
+    val dateOnlyFormat = remember { shopDateFormat("yyyy-MM-dd") }
+    val shortDateFmt = remember { shopDateFormat("MMM dd") }
+    val windowInfo = AlynTheme.windowInfo
+    val shellBottomPadding = LocalShellBottomPadding.current
 
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .shadow(elevation = 3.dp, shape = ShapeXL, clip = false),
-        colors = CardDefaults.cardColors(containerColor = SurfaceLight),
-        shape = ShapeXL
+    var showPeriodBreakdown by rememberSaveable { mutableStateOf(false) }
+    var showAllCycles by rememberSaveable { mutableStateOf(false) }
+    var showReturnedBorrows by rememberSaveable { mutableStateOf(false) }
+
+    fun canModify(entry: CashOutEntry) =
+        isAdmin || (currentRole == Role.CASHIER && entry.cashierName == currentCashierName)
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
     ) {
-        Column(modifier = Modifier.padding(18.dp)) {
-            // Header: Status badge & All-Time tag
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Header
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = windowInfo.horizontalPadding)
+                    .padding(top = 12.dp, bottom = 6.dp)
+            ) {
+                Text(
+                    text = "Expenses & Operations",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Text(
+                    text = when (activeTab) {
+                        "BORROWS" -> "Family borrows & return tracking"
+                        "OPERATIONAL" -> "Expenses, cash-outs & profit tracking"
+                        else -> "Cashier till withdrawals & daily wages"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            if (isAdmin) {
+                val tabKeys = listOf("EMPLOYEE", "BORROWS", "OPERATIONAL")
+                val tabLabels = listOf(
+                    "Employee",
+                    if (borrowStats.outstandingCount > 0) "Borrows (${borrowStats.outstandingCount})" else "Borrows",
+                    "Operations"
+                )
+                AlynSegmentedTabs(
+                    labels = tabLabels,
+                    selectedIndex = tabKeys.indexOf(activeTab).coerceAtLeast(0),
+                    onSelect = { idx -> onSelectTab(tabKeys[idx]) },
+                    modifier = Modifier.padding(horizontal = windowInfo.horizontalPadding, vertical = 6.dp)
+                )
+            }
+
+            if (errorMessage != null && (allEntriesCount > 0 || operationalCycles.isNotEmpty() || borrowEntries.isNotEmpty())) {
+                AlynErrorBanner(
+                    message = errorMessage,
+                    onRetry = onRetryLoad,
+                    modifier = Modifier
+                        .padding(horizontal = windowInfo.horizontalPadding)
+                        .padding(bottom = 6.dp)
+                )
+            }
+
+            when (activeTab) {
+                "EMPLOYEE" -> {
+                    // Hero Stat — Today's Employee Expenses (AAA contrast)
+                    val alynColors = AlynTheme.colors
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = windowInfo.horizontalPadding, vertical = 6.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                        shape = MaterialTheme.shapes.extraLarge,
+                        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Brush.linearGradient(listOf(alynColors.heroGradientStart, alynColors.heroGradientEnd)))
+                                .padding(20.dp)
+                        ) {
+                            Text(
+                                text = "Today's Employee Expenses",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = alynColors.onHeroMuted
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            AnimatedCounterText(
+                                value = todayTotal,
+                                format = { formatPeso(currencyFormatter, it) },
+                                style = MaterialTheme.typography.displaySmall,
+                                color = alynColors.onHero
+                            )
+                        }
+                    }
+
+                    // Date Filter Row
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = windowInfo.horizontalPadding, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val labelStr = if (dateFilter != null) {
+                            try { shortDateFmt.format(dateOnlyFormat.parse(dateFilter) ?: Date()) }
+                            catch (_: Exception) { dateFilter }
+                        } else "All Dates"
+                        FilterChip(
+                            selected = dateFilter != null,
+                            onClick = onOpenDatePicker,
+                            label = { Text(labelStr, style = MaterialTheme.typography.labelMedium) },
+                            leadingIcon = { Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                labelColor = MaterialTheme.colorScheme.onSurface
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = dateFilter != null,
+                                borderColor = MaterialTheme.colorScheme.outlineVariant,
+                                selectedBorderColor = Color.Transparent
+                            )
+                        )
+                        if (dateFilter != null) {
+                            Spacer(Modifier.width(8.dp))
+                            TextButton(
+                                onClick = onClearDateFilter,
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("Clear", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+
+                    // Employee Expenses States
+                    val listBottom = shellBottomPadding + 92.dp
+                    when {
+                        isLoading && allEntriesCount == 0 -> {
+                            AlynLoadingState(
+                                message = "Loading employee expenses…",
+                                cardCount = 3,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        errorMessage != null && allEntriesCount == 0 -> {
+                            AlynErrorState(
+                                title = "Couldn't load expenses",
+                                message = errorMessage,
+                                onRetry = onRetryLoad,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        entries.isEmpty() -> {
+                            AlynEmptyState(
+                                icon = Icons.Default.AccountBalanceWallet,
+                                title = if (dateFilter != null) "No expenses on this date" else "No employee expenses logged",
+                                subtitle = if (dateFilter != null) {
+                                    "Clear the date filter to view all entries."
+                                } else {
+                                    "Log daily cashier payouts or till withdrawals here."
+                                },
+                                actionLabel = if (dateFilter != null) "Clear filter" else "Log Expense",
+                                onAction = if (dateFilter != null) onClearDateFilter else onAddCashOut,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        windowInfo.isMediumOrLarger -> {
+                            LazyVerticalGrid(
+                                columns = GridCells.Adaptive(minSize = 300.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = windowInfo.horizontalPadding),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                contentPadding = PaddingValues(top = 6.dp, bottom = listBottom)
+                            ) {
+                                items(
+                                    items = entries,
+                                    key = { it.id },
+                                    contentType = { "cash_out_card" }
+                                ) { entry ->
+                                    CashOutEntryCard(
+                                        entry = entry,
+                                        currencyFormatter = currencyFormatter,
+                                        dateFormatter = sdf,
+                                        canModify = canModify(entry),
+                                        onEdit = { onEditCashOut(entry) },
+                                        onDelete = { onDeleteCashOut(entry) }
+                                    )
+                                }
+                            }
+                        }
+                        else -> {
+                            LazyColumn(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = windowInfo.horizontalPadding),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                contentPadding = PaddingValues(top = 6.dp, bottom = listBottom)
+                            ) {
+                                items(
+                                    items = entries,
+                                    key = { it.id },
+                                    contentType = { "cash_out_card" }
+                                ) { entry ->
+                                    CashOutEntryCard(
+                                        entry = entry,
+                                        currencyFormatter = currencyFormatter,
+                                        dateFormatter = sdf,
+                                        canModify = canModify(entry),
+                                        onEdit = { onEditCashOut(entry) },
+                                        onDelete = { onDeleteCashOut(entry) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                "BORROWS" -> {
+                    val alynColors = AlynTheme.colors
+                    val openBorrows = remember(borrowEntries) { borrowEntries.filter { it.returnedTimestamp == null } }
+                    val returnedBorrows = remember(borrowEntries) { borrowEntries.filter { it.returnedTimestamp != null } }
+                    val visibleBorrows = if (showReturnedBorrows) borrowEntries else openBorrows
+
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = windowInfo.horizontalPadding, vertical = 6.dp),
+                        colors = CardDefaults.cardColors(containerColor = alynColors.borrowContainer),
+                        shape = MaterialTheme.shapes.extraLarge,
+                        border = BorderStroke(1.dp, alynColors.borrow.copy(alpha = 0.25f))
+                    ) {
+                        Column(modifier = Modifier.padding(20.dp)) {
+                            Text(
+                                text = "Outstanding Family Borrows",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = alynColors.onBorrowContainer
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            AnimatedCounterText(
+                                value = borrowStats.totalOutstanding,
+                                format = { formatPeso(currencyFormatter, it) },
+                                style = MaterialTheme.typography.displaySmall,
+                                color = alynColors.borrow
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "${borrowStats.outstandingCount} open · oldest ${borrowStats.oldestDays}d · ${returnedBorrows.size} returned",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = alynColors.onBorrowContainer.copy(alpha = 0.85f)
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = windowInfo.horizontalPadding, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = !showReturnedBorrows,
+                            onClick = { showReturnedBorrows = false },
+                            label = { Text("Open (${openBorrows.size})") }
+                        )
+                        FilterChip(
+                            selected = showReturnedBorrows,
+                            onClick = { showReturnedBorrows = true },
+                            label = { Text("All (${borrowEntries.size})") }
+                        )
+                    }
+
+                    if (visibleBorrows.isEmpty()) {
+                        AlynEmptyState(
+                            icon = Icons.Default.People,
+                            title = if (showReturnedBorrows) "No borrow records yet" else "No open borrows",
+                            subtitle = "Track family cash borrows separately from shop expenses.",
+                            actionLabel = "Log Borrow",
+                            onAction = onAddBorrow,
+                            modifier = Modifier.weight(1f)
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = windowInfo.horizontalPadding),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            contentPadding = PaddingValues(top = 6.dp, bottom = shellBottomPadding + 92.dp)
+                        ) {
+                            items(
+                                items = visibleBorrows,
+                                key = { "borrow_${it.id}" },
+                                contentType = { "borrow_card" }
+                            ) { borrow ->
+                                BorrowEntryCard(
+                                    entry = borrow,
+                                    currencyFormatter = currencyFormatter,
+                                    dateFormatter = sdf,
+                                    onMarkReturned = { onMarkBorrowReturned(borrow) },
+                                    onEdit = { onEditBorrow(borrow) },
+                                    onDelete = { onDeleteBorrow(borrow) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                else -> {
+                    // ── STORE OPERATIONAL TAB (Admin Only) ──
+                    LazyColumn(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = windowInfo.horizontalPadding),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        contentPadding = PaddingValues(top = 8.dp, bottom = shellBottomPadding + 100.dp)
+                    ) {
+                        item(key = "cap_hero", contentType = "cap_hero") {
+                            CapitalRecoveryHeroCard(
+                                overview = capitalRecoveryOverview,
+                                currencyFormatter = currencyFormatter
+                            )
+                        }
+
+                        item(key = "period_toggle", contentType = "period_toggle") {
+                            Surface(
+                                onClick = { showPeriodBreakdown = !showPeriodBreakdown },
+                                color = MaterialTheme.colorScheme.surface,
+                                shape = MaterialTheme.shapes.medium,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Default.CalendarMonth,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        Text(
+                                            text = if (showPeriodBreakdown) "Hide period breakdown"
+                                            else "View by period (day / week / month)",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = if (showPeriodBreakdown) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+
+                        if (showPeriodBreakdown) {
+                            item(key = "op_filter_bar", contentType = "op_filter_bar") {
+                                OperationalDateFilterBar(
+                                    selectedHorizon = operationalHorizon,
+                                    customStartDate = operationalCustomStartDate,
+                                    customEndDate = operationalCustomEndDate,
+                                    dateOnlyFormat = dateOnlyFormat,
+                                    onSelectHorizon = onSelectOperationalHorizon,
+                                    onPickCustomRange = onOpenOperationalDateRange,
+                                    onClearFilter = { onSelectOperationalHorizon(TimeHorizon.ALL) }
+                                )
+                            }
+
+                            if (windowInfo.isExpanded) {
+                                item(key = "op_period_tablet", contentType = "op_period_tablet") {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                        verticalAlignment = Alignment.Top
+                                    ) {
+                                        Box(Modifier.weight(1.1f)) {
+                                            OperationalHeroCard(
+                                                report = operationalReport,
+                                                currencyFormatter = currencyFormatter
+                                            )
+                                        }
+                                        Box(Modifier.weight(0.9f)) {
+                                            OperationalSummaryTiles(
+                                                report = operationalReport,
+                                                currencyFormatter = currencyFormatter
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                item(key = "op_hero", contentType = "op_hero") {
+                                    OperationalHeroCard(
+                                        report = operationalReport,
+                                        currencyFormatter = currencyFormatter
+                                    )
+                                }
+                                item(key = "op_tiles", contentType = "op_tiles") {
+                                    OperationalSummaryTiles(
+                                        report = operationalReport,
+                                        currencyFormatter = currencyFormatter
+                                    )
+                                }
+                            }
+                        }
+
+                        item(key = "cycles_header", contentType = "section_header") {
+                            AlynSectionHeader(
+                                title = "Purchase Breakdown",
+                                badgeText = "${operationalCycles.size} ${if (operationalCycles.size == 1) "purchase" else "purchases"}"
+                            )
+                        }
+
+                        if (operationalCycles.isEmpty()) {
+                            item(key = "cycles_empty", contentType = "empty_card") {
+                                Card(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                    shape = MaterialTheme.shapes.medium,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(20.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Inventory2,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                            modifier = Modifier.size(36.dp)
+                                        )
+                                        Spacer(Modifier.height(8.dp))
+                                        Text(
+                                            text = "No capital cycles logged yet",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            val visibleCycles = if (showAllCycles) operationalCycles else operationalCycles.take(5)
+                            items(
+                                items = visibleCycles,
+                                key = { "cycle_${it.expense.id}" },
+                                contentType = { "capital_cycle_card" }
+                            ) { cycle ->
+                                CapitalCycleCard(
+                                    cycle = cycle,
+                                    currencyFormatter = currencyFormatter,
+                                    dateFormatter = sdf,
+                                    onEdit = { onEditOperationalExpense(cycle.expense) },
+                                    onDelete = { onDeleteOperationalExpense(cycle.expense) }
+                                )
+                            }
+                            if (!showAllCycles && operationalCycles.size > 5) {
+                                item(key = "show_all_cycles", contentType = "action_row") {
+                                    TextButton(
+                                        onClick = { showAllCycles = true },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                    ) {
+                                        Text("Show all ${operationalCycles.size} purchases")
+                                    }
+                                }
+                            }
+                        }
+
+                        item(key = "daily_ledger_header", contentType = "section_header") {
+                            AlynSectionHeader(
+                                title = "Daily Operations Ledger",
+                                badgeText = "${operationalReport.dailySummaries.size} ${if (operationalReport.dailySummaries.size == 1) "day" else "days"}"
+                            )
+                        }
+
+                        item(key = "daily_ledger_table", contentType = "daily_ledger_table") {
+                            OperationalDailyTable(
+                                dailySummaries = operationalReport.dailySummaries,
+                                currencyFormatter = currencyFormatter,
+                                onEditExpense = onEditOperationalExpense,
+                                onDeleteExpense = onDeleteOperationalExpense
+                            )
+                        }
+
+                        item(key = "store_expenses_header", contentType = "section_header") {
+                            AlynSectionHeader(
+                                title = "Store Operational Expenses",
+                                actionLabel = "Add Expense",
+                                onAction = onAddOperationalExpense
+                            )
+                        }
+
+                        if (operationalReport.filteredStoreExpenses.isEmpty()) {
+                            item(key = "store_expenses_empty", contentType = "empty_card") {
+                                Card(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                    shape = MaterialTheme.shapes.medium,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(24.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.LocalShipping,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                            modifier = Modifier.size(40.dp)
+                                        )
+                                        Spacer(Modifier.height(8.dp))
+                                        Text(
+                                            text = "No store expenses logged in this date range",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Spacer(Modifier.height(12.dp))
+                                        Button(
+                                            onClick = onAddOperationalExpense,
+                                            shape = MaterialTheme.shapes.small,
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        ) {
+                                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Log Store Expense")
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            items(
+                                items = operationalReport.filteredStoreExpenses,
+                                key = { "opexp_${it.id}" },
+                                contentType = { "op_expense_card" }
+                            ) { exp ->
+                                OperationalExpenseItemCard(
+                                    expense = exp,
+                                    currencyFormatter = currencyFormatter,
+                                    dateFormatter = sdf,
+                                    onEdit = { onEditOperationalExpense(exp) },
+                                    onDelete = { onDeleteOperationalExpense(exp) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Compact corner M3 FloatingActionButton (matches Inventory, avoids obscuring headings)
+        FloatingActionButton(
+            onClick = {
+                when (activeTab) {
+                    "BORROWS" -> onAddBorrow()
+                    "OPERATIONAL" -> onAddOperationalExpense()
+                    else -> onAddCashOut()
+                }
+            },
+            containerColor = MaterialTheme.colorScheme.primary,
+            contentColor = MaterialTheme.colorScheme.onPrimary,
+            shape = MaterialTheme.shapes.medium,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 16.dp, bottom = shellBottomPadding + 16.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Add,
+                contentDescription = when (activeTab) {
+                    "BORROWS" -> "Add Borrow"
+                    "OPERATIONAL" -> "Add Store Expense"
+                    else -> "Add Cash-Out"
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun BorrowEntryCard(
+    entry: BorrowEntry,
+    currencyFormatter: NumberFormat,
+    dateFormatter: SimpleDateFormat,
+    onMarkReturned: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val alynColors = AlynTheme.colors
+    val isReturned = entry.returnedTimestamp != null
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
-                    color = when {
-                        !hasCycles -> SurfaceContainer
-                        isProfit -> ColorPaid.copy(alpha = 0.12f)
-                        else -> ColorUnpaid.copy(alpha = 0.12f)
-                    },
-                    shape = ShapeXL
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Surface(
+                        modifier = Modifier.size(36.dp),
+                        shape = CircleShape,
+                        color = alynColors.borrowContainer
                     ) {
-                        Box(
-                            Modifier
-                                .size(8.dp)
-                                .clip(ShapeXL)
-                                .background(
-                                    when {
-                                        !hasCycles -> TextMuted
-                                        isProfit -> ColorPaid
-                                        else -> ColorUnpaid
-                                    }
-                                )
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            when {
-                                !hasCycles -> "NO CAPITAL PURCHASES"
-                                isProfit -> "YOU'RE AHEAD"
-                                else -> "STILL EARNING IT BACK"
-                            },
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                color = when {
-                                    !hasCycles -> TextMuted
-                                    isProfit -> ColorPaid
-                                    else -> ColorUnpaid
-                                },
-                                fontSize = 11.sp
-                            )
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Default.People, contentDescription = null, tint = alynColors.borrow, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text(entry.borrowerName, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(dateFormatter.format(Date(entry.timestamp)), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = formatPeso(currencyFormatter, entry.amount),
+                        style = MaterialTheme.typography.titleMedium.tabularNumbers().copy(fontWeight = FontWeight.Black),
+                        color = if (isReturned) alynColors.paid else alynColors.borrow
+                    )
+                    StatusPill(
+                        text = if (isReturned) "RETURNED" else "OPEN",
+                        color = if (isReturned) alynColors.paid else alynColors.borrow,
+                        containerColor = if (isReturned) alynColors.paidContainer else alynColors.borrowContainer,
+                        showDot = false
+                    )
+                }
+            }
+
+            if (!entry.note.isNullOrBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.extraSmall) {
+                    Text(
+                        text = entry.note,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            if (entry.returnedTimestamp != null) {
+                Spacer(Modifier.height(6.dp))
                 Text(
-                    "All-Time Purchases Rollup",
-                    style = MaterialTheme.typography.labelSmall.copy(color = TextMuted, fontWeight = FontWeight.SemiBold)
+                    text = "Returned: ${dateFormatter.format(Date(entry.returnedTimestamp))}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = alynColors.paid
+                )
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                if (!isReturned) {
+                    TextButton(
+                        onClick = onMarkReturned,
+                        colors = ButtonDefaults.textButtonColors(contentColor = alynColors.paid),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Returned")
+                    }
+                }
+                TextButton(onClick = onEdit, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Edit")
+                }
+                TextButton(
+                    onClick = onDelete,
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Delete")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BorrowEntryFormDialog(
+    entry: BorrowEntry?,
+    isSaving: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (borrowerName: String, amount: Double, note: String?) -> Unit
+) {
+    var borrowerName by remember { mutableStateOf(entry?.borrowerName ?: "") }
+    var amountText by remember { mutableStateOf(entry?.amount?.let(::formatDraftAmount) ?: "") }
+    var note by remember { mutableStateOf(entry?.note ?: "") }
+
+    val amount = amountText.toDoubleOrNull()
+    val canSave = !isSaving && borrowerName.isNotBlank() && amount != null && amount > 0.0
+
+    AlertDialog(
+        onDismissRequest = { if (!isSaving) onDismiss() },
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = MaterialTheme.shapes.extraLarge,
+        icon = { Icon(Icons.Default.People, contentDescription = null, tint = AlynTheme.colors.borrow, modifier = Modifier.size(32.dp)) },
+        title = { Text(if (entry == null) "Log Family Borrow" else "Edit Borrow Entry", style = MaterialTheme.typography.titleLarge) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .imePadding()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                OutlinedTextField(
+                    value = borrowerName,
+                    onValueChange = { borrowerName = it },
+                    label = { Text("Borrower Name *") },
+                    singleLine = true,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = amountText,
+                    onValueChange = { amountText = sanitizeDecimalInput(it) },
+                    label = { Text("Amount (₱) *") },
+                    prefix = { Text("₱ ", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    label = { Text("Note (optional)") },
+                    singleLine = true,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(borrowerName.trim(), amount ?: 0.0, note.trim().ifBlank { null }) },
+                enabled = canSave,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) { Text(if (isSaving) "Saving…" else "Save") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !isSaving, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
+private fun CapitalRecoveryHeroCard(
+    overview: CapitalRecoveryOverview,
+    currencyFormatter: NumberFormat
+) {
+    val alynColors = AlynTheme.colors
+    val isProfit = overview.isOverallProfitable
+    val hasCycles = overview.totalCycles > 0
+
+    val badgeFg = when {
+        !hasCycles -> MaterialTheme.colorScheme.onSurfaceVariant
+        isProfit -> alynColors.paid
+        else -> alynColors.unpaid
+    }
+    val badgeBg = when {
+        !hasCycles -> MaterialTheme.colorScheme.surfaceContainer
+        isProfit -> alynColors.paidContainer
+        else -> alynColors.unpaidContainer
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = MaterialTheme.shapes.extraLarge,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+    ) {
+        Column(modifier = Modifier.padding(18.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                StatusPill(
+                    text = when {
+                        !hasCycles -> "NO PURCHASES"
+                        isProfit -> "IN PROFIT"
+                        else -> "EARNING BACK"
+                    },
+                    color = badgeFg,
+                    containerColor = badgeBg
+                )
+                Text(
+                    text = "All Time",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
             Spacer(Modifier.height(14.dp))
 
-            // Net Profit / Deficit Highlight Surface
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                color = when {
-                    !hasCycles -> SurfaceContainer.copy(alpha = 0.5f)
-                    isProfit -> ColorPaid.copy(alpha = 0.08f)
-                    else -> ColorUnpaid.copy(alpha = 0.08f)
-                },
-                shape = ShapeMD
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text(
-                            "Overall Net Capital Position",
-                            style = MaterialTheme.typography.labelSmall.copy(color = TextMuted, fontWeight = FontWeight.Medium)
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            if (!hasCycles) "₱0.00"
-                            else "${if (overview.totalNetProfit > 0) "+" else ""}${formatPeso(currencyFormatter, overview.totalNetProfit)}",
-                            style = MaterialTheme.typography.titleLarge.copy(
-                                fontWeight = FontWeight.Black,
-                                color = when {
-                                    !hasCycles -> TextDark
-                                    isProfit -> ColorPaid
-                                    else -> ColorUnpaid
-                                },
-                                fontSize = 26.sp
-                            )
-                        )
-                    }
-                }
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "Profit So Far",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = if (!hasCycles) "₱0.00"
+                    else "${if (overview.totalNetProfit > 0) "+" else ""}${formatPeso(currencyFormatter, overview.totalNetProfit)}",
+                    style = MaterialTheme.typography.headlineMedium.tabularNumbers().copy(fontWeight = FontWeight.Black),
+                    color = if (!hasCycles) MaterialTheme.colorScheme.onSurface else badgeFg
+                )
             }
 
             if (hasCycles) {
                 Spacer(Modifier.height(12.dp))
-
-                // Active Cycle Recovery Progress Bar
                 LinearProgressIndicator(
                     progress = { (overview.activeCycleRecoveryRate / 100.0).toFloat().coerceIn(0f, 1f) },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(8.dp)
-                        .clip(ShapeXL),
-                    color = if (overview.activeCycleOutstanding == 0.0) ColorPaid else BrandPrimary,
-                    trackColor = SurfaceContainer
+                        .height(6.dp)
+                        .clip(CircleShape),
+                    color = if (overview.activeCycleOutstanding == 0.0) alynColors.paid else alynColors.borrow,
+                    trackColor = MaterialTheme.colorScheme.surfaceContainerHigh
                 )
-
                 Spacer(Modifier.height(8.dp))
 
-                // Active Cycle Sub-Line
                 val rateStr = String.format(Locale.US, "%.1f", overview.activeCycleRecoveryRate)
                 val activeSubLine = if (overview.activeCycleOutstanding > 0.0) {
-                    "Current batch: $rateStr% covered · ${formatPeso(currencyFormatter, overview.activeCycleOutstanding)} to go"
+                    "Current batch: $rateStr% covered · ${formatPeso(currencyFormatter, overview.activeCycleOutstanding)} left"
                 } else {
-                    "Current batch: $rateStr% covered · Break-even reached"
+                    "Current batch: $rateStr% covered · Cost recovered"
                 }
-
                 Text(
                     text = activeSubLine,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        color = if (overview.activeCycleOutstanding == 0.0) ColorPaid else TextDark,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (overview.activeCycleOutstanding == 0.0) alynColors.paid else MaterialTheme.colorScheme.onSurface
                 )
 
-                // Optional historical unrecovered footer line
                 if (overview.historicalUnrecoveredCount > 0) {
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "${overview.historicalUnrecoveredCount} past purchase(s) didn't fully pay for themselves (–${formatPeso(currencyFormatter, overview.historicalUnrecoveredTotal)} total)",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            color = TextMuted,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Normal
-                        )
+                        text = "${overview.historicalUnrecoveredCount} past ${if (overview.historicalUnrecoveredCount == 1) "purchase" else "purchases"} didn't fully pay back (–${formatPeso(currencyFormatter, overview.historicalUnrecoveredTotal)} total)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -866,66 +1256,47 @@ private fun CapitalRecoveryHeroCard(
     }
 }
 
-// ── Period Profitability Hero Card (Date-Filtered) ──
 @Composable
 private fun OperationalHeroCard(
     report: OperationalReportSummary,
     currencyFormatter: NumberFormat
 ) {
+    val alynColors = AlynTheme.colors
     val isProfit = report.isProfitable
+    val accentFg = if (isProfit) alynColors.paid else alynColors.unpaid
+    val accentBg = if (isProfit) alynColors.paidContainer else alynColors.unpaidContainer
+    val onAccent = if (isProfit) alynColors.onPaid else alynColors.onUnpaid
 
     Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .shadow(elevation = 3.dp, shape = ShapeXL, clip = false),
-        colors = CardDefaults.cardColors(containerColor = SurfaceLight),
-        shape = ShapeXL
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = MaterialTheme.shapes.extraLarge,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(modifier = Modifier.padding(18.dp)) {
-            // Header: Status badge & range label
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
-                    color = if (isProfit) ColorPaid.copy(alpha = 0.12f) else ColorUnpaid.copy(alpha = 0.12f),
-                    shape = ShapeXL
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                    ) {
-                        Box(
-                            Modifier
-                                .size(8.dp)
-                                .clip(ShapeXL)
-                                .background(if (isProfit) ColorPaid else ColorUnpaid)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            if (isProfit) "PROFIT (this period)" else "STILL RECOVERING (this period)",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                color = if (isProfit) ColorPaid else ColorUnpaid,
-                                fontSize = 11.sp
-                            )
-                        )
-                    }
-                }
+                StatusPill(
+                    text = if (isProfit) "PROFIT (PERIOD)" else "RECOVERING (PERIOD)",
+                    color = accentFg,
+                    containerColor = accentBg
+                )
                 Text(
-                    report.rangeLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(color = TextMuted, fontWeight = FontWeight.SemiBold)
+                    text = report.rangeLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
             Spacer(Modifier.height(14.dp))
 
-            // Net Profit / Deficit Highlight Surface
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                color = if (isProfit) ColorPaid.copy(alpha = 0.08f) else ColorUnpaid.copy(alpha = 0.08f),
-                shape = ShapeMD
+                color = accentBg.copy(alpha = 0.65f),
+                shape = MaterialTheme.shapes.medium
             ) {
                 Row(
                     modifier = Modifier
@@ -934,29 +1305,25 @@ private fun OperationalHeroCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            if (isProfit) "Profit this period (${report.rangeLabel})" else "Remaining to Break-Even (${report.rangeLabel})",
-                            style = MaterialTheme.typography.labelSmall.copy(color = TextMuted, fontWeight = FontWeight.Medium)
+                            text = if (isProfit) "Profit (${report.rangeLabel})" else "To Break-Even (${report.rangeLabel})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            formatPeso(currencyFormatter, if (isProfit) report.netProfit else report.remainingToBreakEven),
-                            style = MaterialTheme.typography.titleLarge.copy(
-                                fontWeight = FontWeight.Black,
-                                color = if (isProfit) ColorPaid else ColorUnpaid,
-                                fontSize = 26.sp
-                            )
+                            text = formatPeso(currencyFormatter, if (isProfit) report.netProfit else report.remainingToBreakEven),
+                            style = MaterialTheme.typography.headlineSmall.tabularNumbers().copy(fontWeight = FontWeight.Black),
+                            color = accentFg
                         )
                     }
-                    Surface(
-                        color = if (isProfit) ColorPaid else ColorUnpaid,
-                        shape = ShapeXL
-                    ) {
+                    Surface(color = accentFg, shape = CircleShape) {
                         Text(
-                            text = if (isProfit) "Profitable (+${String.format(Locale.US, "%.1f", report.profitMargin)}%)"
-                            else "Deficit (${report.recoveryRate.toInt()}% recovered)",
-                            style = MaterialTheme.typography.labelSmall.copy(color = Color.White, fontWeight = FontWeight.Bold),
+                            text = if (isProfit) "+${String.format(Locale.US, "%.1f", report.profitMargin)}%"
+                            else "${report.recoveryRate.toInt()}% rec.",
+                            style = MaterialTheme.typography.labelSmall.tabularNumbers().copy(fontWeight = FontWeight.Bold),
+                            color = onAccent,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                         )
                     }
@@ -965,195 +1332,167 @@ private fun OperationalHeroCard(
 
             Spacer(Modifier.height(12.dp))
 
-            // Break-Even Progress Bar
-            val progressFraction = (report.recoveryRate / 100.0).toFloat().coerceIn(0f, 1f)
             LinearProgressIndicator(
-                progress = { progressFraction },
+                progress = { (report.recoveryRate / 100.0).toFloat().coerceIn(0f, 1f) },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(8.dp)
-                    .clip(ShapeXL),
-                color = if (isProfit) ColorPaid else BrandPrimary,
-                trackColor = SurfaceContainer
+                    .clip(CircleShape),
+                color = if (isProfit) alynColors.paid else MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHigh
             )
 
             Spacer(Modifier.height(8.dp))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(
-                    "Sales: ${formatPeso(currencyFormatter, report.totalSales)}",
-                    style = MaterialTheme.typography.labelSmall.copy(color = TextMuted, fontSize = 10.sp)
+                    text = "Sales: ${formatPeso(currencyFormatter, report.totalSales)}",
+                    style = MaterialTheme.typography.labelSmall.tabularNumbers(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    "Total Expenses: ${formatPeso(currencyFormatter, report.totalExpenses)}",
-                    style = MaterialTheme.typography.labelSmall.copy(color = TextMuted, fontSize = 10.sp)
+                    text = "Expenses: ${formatPeso(currencyFormatter, report.totalExpenses)}",
+                    style = MaterialTheme.typography.labelSmall.tabularNumbers(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
     }
 }
 
-// ── 4-Tile Financial Summary ──
 @Composable
 private fun OperationalSummaryTiles(
     report: OperationalReportSummary,
     currencyFormatter: NumberFormat
 ) {
+    val alynColors = AlynTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            // Gross Sales
-            Surface(
-                modifier = Modifier.weight(1f),
-                color = ColorPaid.copy(alpha = 0.08f),
-                shape = ShapeSM
-            ) {
-                Column(modifier = Modifier.padding(10.dp)) {
-                    Text("Gross Sales (${report.totalOrders})", style = MaterialTheme.typography.labelSmall.copy(color = TextMuted, fontSize = 10.sp), maxLines = 1)
-                    Spacer(Modifier.height(3.dp))
-                    Text(formatPeso(currencyFormatter, report.totalSales), style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold, color = ColorPaid), maxLines = 1)
-                }
-            }
-
-            // Total Expenses
-            Surface(
-                modifier = Modifier.weight(1f),
-                color = SurfaceContainer.copy(alpha = 0.6f),
-                shape = ShapeSM
-            ) {
-                Column(modifier = Modifier.padding(10.dp)) {
-                    Text("Total Expenses", style = MaterialTheme.typography.labelSmall.copy(color = TextMuted, fontSize = 10.sp), maxLines = 1)
-                    Spacer(Modifier.height(3.dp))
-                    Text(formatPeso(currencyFormatter, report.totalExpenses), style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold, color = TextDark), maxLines = 1)
-                }
-            }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OperationalMiniTile(
+                label = "Gross Sales (${report.totalOrders})",
+                value = formatPeso(currencyFormatter, report.totalSales),
+                valueColor = alynColors.paid,
+                containerColor = alynColors.paidContainer.copy(alpha = 0.65f),
+                modifier = Modifier.weight(1f)
+            )
+            OperationalMiniTile(
+                label = "Total Expenses",
+                value = formatPeso(currencyFormatter, report.totalExpenses),
+                valueColor = MaterialTheme.colorScheme.onSurface,
+                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.weight(1f)
+            )
         }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            // Store Expenses
-            Surface(
-                modifier = Modifier.weight(1f),
-                color = BrandPrimary.copy(alpha = 0.08f),
-                shape = ShapeSM
-            ) {
-                Column(modifier = Modifier.padding(10.dp)) {
-                    Text("Store Expenses", style = MaterialTheme.typography.labelSmall.copy(color = TextMuted, fontSize = 10.sp), maxLines = 1)
-                    Spacer(Modifier.height(3.dp))
-                    Text(formatPeso(currencyFormatter, report.totalStoreExpenses), style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold, color = BrandPrimary), maxLines = 1)
-                }
-            }
-
-            // Employee Expenses
-            Surface(
-                modifier = Modifier.weight(1f),
-                color = ChartHighlight.copy(alpha = 0.08f),
-                shape = ShapeSM
-            ) {
-                Column(modifier = Modifier.padding(10.dp)) {
-                    Text("Employee Logs", style = MaterialTheme.typography.labelSmall.copy(color = TextMuted, fontSize = 10.sp), maxLines = 1)
-                    Spacer(Modifier.height(3.dp))
-                    Text(formatPeso(currencyFormatter, report.totalEmployeeExpenses), style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold, color = ChartHighlight), maxLines = 1)
-                }
-            }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OperationalMiniTile(
+                label = "Store Expenses",
+                value = formatPeso(currencyFormatter, report.totalStoreExpenses),
+                valueColor = MaterialTheme.colorScheme.primary,
+                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                modifier = Modifier.weight(1f)
+            )
+            OperationalMiniTile(
+                label = "Employee Logs",
+                value = formatPeso(currencyFormatter, report.totalEmployeeExpenses),
+                valueColor = alynColors.warningText,
+                containerColor = alynColors.warningContainer.copy(alpha = 0.7f),
+                modifier = Modifier.weight(1f)
+            )
         }
     }
 }
 
-// ── Date Horizon Filter Bar ──
-@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun OperationalMiniTile(
+    label: String,
+    value: String,
+    valueColor: Color,
+    containerColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        color = containerColor,
+        shape = MaterialTheme.shapes.small
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleSmall.tabularNumbers(),
+                color = valueColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
 @Composable
 private fun OperationalDateFilterBar(
     selectedHorizon: TimeHorizon,
     customStartDate: String?,
     customEndDate: String?,
-    rangeLabel: String,
     dateOnlyFormat: SimpleDateFormat,
     onSelectHorizon: (TimeHorizon) -> Unit,
     onPickCustomRange: () -> Unit,
     onClearFilter: () -> Unit
 ) {
-    val displayFmt = remember { SimpleDateFormat("MMM d", Locale.getDefault()) }
+    val displayFmt = remember { shopDateFormat("MMM d") }
     val isCustom = selectedHorizon == TimeHorizon.CUSTOM && customStartDate != null
 
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            val chips = listOf(
-                TimeHorizon.ALL to "All Time",
-                TimeHorizon.DAY to "Today",
-                TimeHorizon.WEEK to "7D",
-                TimeHorizon.THIRTY_DAYS to "30D",
-                TimeHorizon.MTD to "MTD"
-            )
-
-            chips.forEach { (horizon, label) ->
-                val isSelected = selectedHorizon == horizon && !isCustom
-                FilterChip(
-                    selected = isSelected,
-                    onClick = { onSelectHorizon(horizon) },
-                    label = { Text(label, fontSize = 11.sp, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = BrandPrimary,
-                        selectedLabelColor = Color.White,
-                        containerColor = SurfaceContainer,
-                        labelColor = TextDark
-                    ),
-                    border = null,
-                    modifier = Modifier.height(30.dp)
-                )
-            }
-
-            // Custom Range Chip
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        listOf(
+            TimeHorizon.ALL to "All Time",
+            TimeHorizon.DAY to "Today",
+            TimeHorizon.WEEK to "7D",
+            TimeHorizon.THIRTY_DAYS to "30D",
+            TimeHorizon.MTD to "MTD"
+        ).forEach { (horizon, label) ->
+            val isSelected = selectedHorizon == horizon && !isCustom
             FilterChip(
-                selected = isCustom,
-                onClick = onPickCustomRange,
-                label = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(13.dp), tint = if (isCustom) Color.White else TextMuted)
-                        Spacer(Modifier.width(4.dp))
-                        val customLabel = if (isCustom && !customStartDate.isNullOrBlank()) {
-                            val s = try { displayFmt.format(dateOnlyFormat.parse(customStartDate) ?: Date()) } catch (_: Exception) { customStartDate }
-                            val e = if (!customEndDate.isNullOrBlank() && customEndDate != customStartDate) {
-                                try { displayFmt.format(dateOnlyFormat.parse(customEndDate) ?: Date()) } catch (_: Exception) { customEndDate }
-                            } else null
-                            if (e != null) "$s – $e" else "$s"
-                        } else "Range"
-                        Text(customLabel, fontSize = 11.sp, fontWeight = if (isCustom) FontWeight.Bold else FontWeight.Normal)
-                    }
-                },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = BrandPrimary,
-                    selectedLabelColor = Color.White,
-                    containerColor = SurfaceContainer,
-                    labelColor = TextDark
-                ),
-                border = null,
-                modifier = Modifier.height(30.dp)
+                selected = isSelected,
+                onClick = { onSelectHorizon(horizon) },
+                label = { Text(label, style = MaterialTheme.typography.labelMedium) }
             )
+        }
 
-            if (isCustom) {
-                TextButton(onClick = onClearFilter, contentPadding = PaddingValues(horizontal = 4.dp)) {
-                    Text("Clear", fontSize = 11.sp, color = ColorUnpaid)
-                }
+        val customLabel = if (isCustom && !customStartDate.isNullOrBlank()) {
+            val s = try { displayFmt.format(dateOnlyFormat.parse(customStartDate) ?: Date()) } catch (_: Exception) { customStartDate }
+            val e = if (!customEndDate.isNullOrBlank() && customEndDate != customStartDate) {
+                try { displayFmt.format(dateOnlyFormat.parse(customEndDate) ?: Date()) } catch (_: Exception) { customEndDate }
+            } else null
+            if (e != null) "$s – $e" else s
+        } else "Range"
+
+        FilterChip(
+            selected = isCustom,
+            onClick = onPickCustomRange,
+            leadingIcon = { Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(16.dp)) },
+            label = { Text(customLabel, style = MaterialTheme.typography.labelMedium) }
+        )
+
+        if (isCustom) {
+            TextButton(onClick = onClearFilter, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Clear", color = MaterialTheme.colorScheme.error)
             }
         }
     }
 }
 
-// ── Daily Breakdown Table ──
 @Composable
 private fun OperationalDailyTable(
     dailySummaries: List<OperationalDailySummary>,
@@ -1161,11 +1500,13 @@ private fun OperationalDailyTable(
     onEditExpense: (OperationalExpense) -> Unit,
     onDeleteExpense: (OperationalExpense) -> Unit
 ) {
+    val isWide = AlynTheme.windowInfo.isMediumOrLarger
     if (dailySummaries.isEmpty()) {
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = SurfaceLight),
-            shape = ShapeMD
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            shape = MaterialTheme.shapes.medium,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
             Box(
                 modifier = Modifier
@@ -1174,8 +1515,9 @@ private fun OperationalDailyTable(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    "No operations or sales logged in this period.",
-                    style = MaterialTheme.typography.bodyMedium.copy(color = TextMuted)
+                    text = "No operations or sales logged in this period.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
@@ -1184,176 +1526,213 @@ private fun OperationalDailyTable(
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = SurfaceLight),
-        shape = ShapeLG,
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = MaterialTheme.shapes.large,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Table Header Row
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(BrandPrimary.copy(alpha = 0.08f))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    "Date",
-                    modifier = Modifier.weight(1.3f),
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, color = TextDark)
-                )
-                Text(
-                    "Store Exp",
-                    modifier = Modifier.weight(1.1f),
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, color = TextDark, textAlign = androidx.compose.ui.text.style.TextAlign.End)
-                )
-                Text(
-                    "Emp Exp",
-                    modifier = Modifier.weight(1.1f),
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, color = TextDark, textAlign = androidx.compose.ui.text.style.TextAlign.End)
-                )
-                Text(
-                    "Sales",
-                    modifier = Modifier.weight(1.2f),
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, color = TextDark, textAlign = androidx.compose.ui.text.style.TextAlign.End)
-                )
-                Text(
-                    "Net P/L",
-                    modifier = Modifier.weight(1.3f),
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, color = TextDark, textAlign = androidx.compose.ui.text.style.TextAlign.End)
-                )
+            if (isWide) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Date", modifier = Modifier.weight(1.3f), style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
+                    Text("Store", modifier = Modifier.weight(1.1f), style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), textAlign = TextAlign.End)
+                    Text("Emp", modifier = Modifier.weight(1.0f), style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), textAlign = TextAlign.End)
+                    Text("Sales", modifier = Modifier.weight(1.2f), style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), textAlign = TextAlign.End)
+                    Text("Net P/L", modifier = Modifier.weight(1.3f), style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), textAlign = TextAlign.End)
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
-            HorizontalDivider(color = BorderLight)
 
             dailySummaries.forEachIndexed { index, summary ->
                 OperationalDailyTableRow(
                     summary = summary,
                     currencyFormatter = currencyFormatter,
+                    isWide = isWide,
                     isEven = index % 2 == 0,
                     onEditExpense = onEditExpense,
                     onDeleteExpense = onDeleteExpense
                 )
-                if (index < dailySummaries.size - 1) {
-                    HorizontalDivider(color = BorderLight.copy(alpha = 0.5f))
+                if (index < dailySummaries.lastIndex) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                 }
             }
         }
     }
 }
 
-// ── Daily Breakdown Table Row ──
 @Composable
 private fun OperationalDailyTableRow(
     summary: OperationalDailySummary,
     currencyFormatter: NumberFormat,
+    isWide: Boolean,
     isEven: Boolean,
     onEditExpense: (OperationalExpense) -> Unit,
     onDeleteExpense: (OperationalExpense) -> Unit
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by rememberSaveable(summary.dateString) { mutableStateOf(false) }
+    val alynColors = AlynTheme.colors
     val isProfit = summary.isProfitable
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(if (isEven) Color.Transparent else SurfaceContainer.copy(alpha = 0.35f))
-            .clickable { expanded = !expanded }
+            .background(if (isEven) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow)
+            .semantics {
+                stateDescription = if (expanded) "Expanded" else "Collapsed"
+            }
+            .clickable(onClickLabel = if (expanded) "Collapse day breakdown" else "Expand day breakdown") {
+                expanded = !expanded
+            }
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Date column
-            Column(modifier = Modifier.weight(1.3f)) {
+        if (isWide) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1.3f)) {
+                    Text(
+                        text = summary.displayDate,
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = summary.status,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = if (isProfit) alynColors.paid else alynColors.unpaid
+                        )
+                        Icon(
+                            imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
                 Text(
-                    summary.displayDate,
-                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold, color = TextDark),
+                    text = if (summary.storeExpense > 0) formatCompactPeso(currencyFormatter, summary.storeExpense) else "—",
+                    modifier = Modifier.weight(1.1f),
+                    style = MaterialTheme.typography.bodySmall.tabularNumbers(),
+                    color = if (summary.storeExpense > 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.End,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
+
+                Text(
+                    text = if (summary.employeeExpense > 0) formatCompactPeso(currencyFormatter, summary.employeeExpense) else "—",
+                    modifier = Modifier.weight(1.0f),
+                    style = MaterialTheme.typography.bodySmall.tabularNumbers(),
+                    color = if (summary.employeeExpense > 0) alynColors.warningText else MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.End,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Column(modifier = Modifier.weight(1.2f), horizontalAlignment = Alignment.End) {
                     Text(
-                        summary.status,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            color = if (isProfit) ColorPaid else ColorUnpaid,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 9.sp
+                        text = formatCompactPeso(currencyFormatter, summary.sales),
+                        style = MaterialTheme.typography.bodySmall.tabularNumbers().copy(fontWeight = FontWeight.Bold),
+                        color = if (summary.sales > 0) alynColors.paid else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (summary.orderCount > 0) {
+                        Text(
+                            text = "${summary.orderCount} ord",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                    )
-                    Spacer(Modifier.width(3.dp))
-                    Icon(
-                        if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                        contentDescription = null,
-                        modifier = Modifier.size(12.dp),
-                        tint = TextMuted
-                    )
+                    }
                 }
-            }
 
-            // Store Exp column
-            Text(
-                if (summary.storeExpense > 0) formatPeso(currencyFormatter, summary.storeExpense) else "—",
-                modifier = Modifier.weight(1.1f),
-                style = MaterialTheme.typography.bodySmall.copy(
-                    color = if (summary.storeExpense > 0) TextDark else TextMuted,
-                    fontWeight = if (summary.storeExpense > 0) FontWeight.SemiBold else FontWeight.Normal,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.End,
-                    fontSize = 11.sp
-                ),
-                maxLines = 1
-            )
-
-            // Emp Exp column
-            Text(
-                if (summary.employeeExpense > 0) formatPeso(currencyFormatter, summary.employeeExpense) else "—",
-                modifier = Modifier.weight(1.1f),
-                style = MaterialTheme.typography.bodySmall.copy(
-                    color = if (summary.employeeExpense > 0) ChartHighlight else TextMuted,
-                    fontWeight = if (summary.employeeExpense > 0) FontWeight.SemiBold else FontWeight.Normal,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.End,
-                    fontSize = 11.sp
-                ),
-                maxLines = 1
-            )
-
-            // Sales column
-            Column(modifier = Modifier.weight(1.2f), horizontalAlignment = Alignment.End) {
                 Text(
-                    formatPeso(currencyFormatter, summary.sales),
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontWeight = FontWeight.Bold,
-                        color = if (summary.sales > 0) ColorPaid else TextMuted,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.End,
-                        fontSize = 11.sp
-                    ),
-                    maxLines = 1
+                    text = "${if (summary.netProfit >= 0) "+" else ""}${formatCompactPeso(currencyFormatter, summary.netProfit)}",
+                    modifier = Modifier.weight(1.3f),
+                    style = MaterialTheme.typography.bodySmall.tabularNumbers().copy(fontWeight = FontWeight.Black),
+                    color = if (isProfit) alynColors.paid else alynColors.unpaid,
+                    textAlign = TextAlign.End,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-                if (summary.orderCount > 0) {
+            }
+        } else {
+            // Font-scale-safe 2-row compact phone ledger layout (no 5-column numeric collisions at 1.5x–2.0x text scale)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = summary.displayDate,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        StatusPill(
+                            text = summary.status,
+                            color = if (isProfit) alynColors.paid else alynColors.unpaid,
+                            containerColor = if (isProfit) alynColors.paidContainer else alynColors.unpaidContainer,
+                            showDot = false
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "${if (summary.netProfit >= 0) "+" else ""}${formatCompactPeso(currencyFormatter, summary.netProfit)}",
+                            style = MaterialTheme.typography.titleSmall.tabularNumbers().copy(fontWeight = FontWeight.Black),
+                            color = if (isProfit) alynColors.paid else alynColors.unpaid
+                        )
+                        Icon(
+                            imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
                     Text(
-                        "${summary.orderCount} order${if (summary.orderCount > 1) "s" else ""}",
-                        style = MaterialTheme.typography.labelSmall.copy(color = TextMuted, fontSize = 9.sp)
+                        text = "Sales ${formatCompactPeso(currencyFormatter, summary.sales)} (${summary.orderCount})",
+                        style = MaterialTheme.typography.bodySmall.tabularNumbers(),
+                        color = alynColors.paid
+                    )
+                    Text(
+                        text = "Store ${if (summary.storeExpense > 0) formatCompactPeso(currencyFormatter, summary.storeExpense) else "—"} · Emp ${if (summary.employeeExpense > 0) formatCompactPeso(currencyFormatter, summary.employeeExpense) else "—"}",
+                        style = MaterialTheme.typography.bodySmall.tabularNumbers(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-            }
-
-            // Net P/L column
-            Column(modifier = Modifier.weight(1.3f), horizontalAlignment = Alignment.End) {
-                Text(
-                    "${if (summary.netProfit >= 0) "+" else ""}${formatPeso(currencyFormatter, summary.netProfit)}",
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontWeight = FontWeight.Black,
-                        color = if (isProfit) ColorPaid else ColorUnpaid,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.End,
-                        fontSize = 11.sp
-                    ),
-                    maxLines = 1
-                )
             }
         }
 
-        // Expandable Detail Accordion
         AnimatedVisibility(
             visible = expanded,
             enter = expandVertically(),
@@ -1362,20 +1741,20 @@ private fun OperationalDailyTableRow(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(SurfaceContainer.copy(alpha = 0.5f))
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    "Breakdown for ${summary.displayDate}",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, color = TextDark)
+                    text = "Breakdown for ${summary.displayDate}",
+                    style = MaterialTheme.typography.labelLarge
                 )
 
-                // Store expenses list
                 if (summary.storeExpenses.isNotEmpty()) {
                     Text(
-                        "Store Expenses Logged (${summary.storeExpenses.size}):",
-                        style = MaterialTheme.typography.labelSmall.copy(color = TextMuted, fontWeight = FontWeight.SemiBold)
+                        text = "Store Expenses (${summary.storeExpenses.size})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     summary.storeExpenses.forEach { exp ->
                         Row(
@@ -1383,34 +1762,34 @@ private fun OperationalDailyTableRow(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
-                                Text(exp.title, style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold, color = TextDark))
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(exp.title, style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold))
                                 if (!exp.note.isNullOrBlank()) {
-                                    Text("Note: ${exp.note}", style = MaterialTheme.typography.labelSmall.copy(color = TextMuted, fontSize = 10.sp))
+                                    Text("Note: ${exp.note}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    "-${formatPeso(currencyFormatter, exp.amount)}",
-                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold, color = ColorUnpaid)
+                                    text = "-${formatPeso(currencyFormatter, exp.amount)}",
+                                    style = MaterialTheme.typography.bodySmall.tabularNumbers().copy(fontWeight = FontWeight.Bold),
+                                    color = alynColors.unpaid
                                 )
-                                Spacer(Modifier.width(4.dp))
-                                IconButton(onClick = { onEditExpense(exp) }, modifier = Modifier.size(24.dp)) {
-                                    Icon(Icons.Default.Edit, contentDescription = "Edit", tint = TextMuted, modifier = Modifier.size(14.dp))
+                                IconButton(onClick = { onEditExpense(exp) }, modifier = Modifier.size(48.dp)) {
+                                    Icon(Icons.Default.Edit, contentDescription = "Edit expense", modifier = Modifier.size(18.dp))
                                 }
-                                IconButton(onClick = { onDeleteExpense(exp) }, modifier = Modifier.size(24.dp)) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Delete", tint = ColorUnpaid, modifier = Modifier.size(14.dp))
+                                IconButton(onClick = { onDeleteExpense(exp) }, modifier = Modifier.size(48.dp)) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Delete expense", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
                     }
                 }
 
-                // Employee cash outs list
                 if (summary.employeeExpenses.isNotEmpty()) {
                     Text(
-                        "Employee Wages & Cash-Outs (${summary.employeeExpenses.size}):",
-                        style = MaterialTheme.typography.labelSmall.copy(color = TextMuted, fontWeight = FontWeight.SemiBold)
+                        text = "Employee Wages & Cash-Outs (${summary.employeeExpenses.size})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     summary.employeeExpenses.forEach { cash ->
                         Row(
@@ -1418,54 +1797,45 @@ private fun OperationalDailyTableRow(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                 Text(
-                                    if (cash.cashierName.isNotBlank()) cash.cashierName else "Employee Cash Out",
-                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold, color = TextDark)
+                                    text = cash.cashierName.ifBlank { "Employee Cash Out" },
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold)
                                 )
                                 if (!cash.note.isNullOrBlank()) {
-                                    Text("Note: ${cash.note}", style = MaterialTheme.typography.labelSmall.copy(color = TextMuted, fontSize = 10.sp))
+                                    Text("Note: ${cash.note}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                             Text(
-                                "-${formatPeso(currencyFormatter, cash.amount)}",
-                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold, color = ChartHighlight)
+                                text = "-${formatPeso(currencyFormatter, cash.amount)}",
+                                style = MaterialTheme.typography.bodySmall.tabularNumbers().copy(fontWeight = FontWeight.Bold),
+                                color = alynColors.warningText
                             )
                         }
                     }
                 }
 
-                // Sales summary line
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Gross Sales (${summary.orderCount} orders)", style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold))
                     Text(
-                        "Gross Sales Revenue (${summary.orderCount} orders):",
-                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold, color = TextDark)
-                    )
-                    Text(
-                        "+${formatPeso(currencyFormatter, summary.sales)}",
-                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold, color = ColorPaid)
+                        text = "+${formatPeso(currencyFormatter, summary.sales)}",
+                        style = MaterialTheme.typography.bodySmall.tabularNumbers().copy(fontWeight = FontWeight.Bold),
+                        color = alynColors.paid
                     )
                 }
 
-                HorizontalDivider(color = BorderLight.copy(alpha = 0.5f))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-                // Net Daily Profit
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(
-                        if (summary.netProfit >= 0) "Daily Net Profit:" else "Daily Net Deficit:",
-                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Black, color = if (isProfit) ColorPaid else ColorUnpaid)
+                        text = if (summary.netProfit >= 0) "Daily Net Profit" else "Daily Net Deficit",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = if (isProfit) alynColors.paid else alynColors.unpaid
                     )
                     Text(
-                        "${if (summary.netProfit >= 0) "+" else ""}${formatPeso(currencyFormatter, summary.netProfit)}",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Black, color = if (isProfit) ColorPaid else ColorUnpaid)
+                        text = "${if (summary.netProfit >= 0) "+" else ""}${formatPeso(currencyFormatter, summary.netProfit)}",
+                        style = MaterialTheme.typography.titleSmall.tabularNumbers().copy(fontWeight = FontWeight.Black),
+                        color = if (isProfit) alynColors.paid else alynColors.unpaid
                     )
                 }
             }
@@ -1473,7 +1843,6 @@ private fun OperationalDailyTableRow(
     }
 }
 
-// ── Itemized Store Operational Expense Card ──
 @Composable
 private fun OperationalExpenseItemCard(
     expense: OperationalExpense,
@@ -1483,11 +1852,10 @@ private fun OperationalExpenseItemCard(
     onDelete: () -> Unit
 ) {
     Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .shadow(elevation = 1.dp, shape = ShapeMD, clip = false),
-        colors = CardDefaults.cardColors(containerColor = SurfaceLight),
-        shape = ShapeMD
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(
@@ -1496,66 +1864,59 @@ private fun OperationalExpenseItemCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(ShapeMD)
-                            .background(BrandPrimary.copy(alpha = 0.1f)),
-                        contentAlignment = Alignment.Center
+                    Surface(
+                        modifier = Modifier.size(38.dp),
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.primaryContainer
                     ) {
-                        Icon(Icons.Default.LocalShipping, contentDescription = null, tint = BrandPrimary, modifier = Modifier.size(16.dp))
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Default.LocalShipping, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(18.dp))
+                        }
                     }
                     Spacer(Modifier.width(10.dp))
                     Column {
-                        Text(
-                            expense.title,
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, color = TextDark)
-                        )
-                        Text(
-                            dateFormatter.format(Date(expense.timestamp)),
-                            style = MaterialTheme.typography.bodySmall.copy(color = TextMuted, fontSize = 11.sp)
-                        )
+                        Text(expense.title, style = MaterialTheme.typography.titleSmall)
+                        Text(dateFormatter.format(Date(expense.timestamp)), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-
                 Text(
-                    formatPeso(currencyFormatter, expense.amount),
-                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Black, color = ColorUnpaid)
+                    text = formatPeso(currencyFormatter, expense.amount),
+                    style = MaterialTheme.typography.titleMedium.tabularNumbers().copy(fontWeight = FontWeight.Black),
+                    color = AlynTheme.colors.unpaid
                 )
             }
 
             if (!expense.note.isNullOrBlank()) {
-                Spacer(Modifier.height(6.dp))
-                Surface(
-                    color = SurfaceContainer,
-                    shape = ShapeXS
-                ) {
+                Spacer(Modifier.height(8.dp))
+                Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = MaterialTheme.shapes.extraSmall) {
                     Text(
-                        "Note: ${expense.note}",
-                        style = MaterialTheme.typography.bodySmall.copy(color = TextDark, fontSize = 11.sp),
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        text = "Note: ${expense.note}",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
             }
 
-            Spacer(Modifier.height(6.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = onEdit, colors = ButtonDefaults.textButtonColors(contentColor = BrandPrimary), contentPadding = PaddingValues(horizontal = 8.dp)) {
-                    Icon(Icons.Default.Edit, contentDescription = "Edit", modifier = Modifier.size(14.dp))
+                TextButton(onClick = onEdit, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Edit", fontSize = 11.sp)
+                    Text("Edit")
                 }
-                TextButton(onClick = onDelete, colors = ButtonDefaults.textButtonColors(contentColor = ColorUnpaid), contentPadding = PaddingValues(horizontal = 8.dp)) {
-                    Icon(Icons.Default.Delete, contentDescription = "Delete", modifier = Modifier.size(14.dp))
+                TextButton(
+                    onClick = onDelete,
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Delete", fontSize = 11.sp)
+                    Text("Delete")
                 }
             }
         }
     }
 }
 
-// ── Capital Recovery Cycle Card ──
 @Composable
 private fun CapitalCycleCard(
     cycle: OperationalCycleSummary,
@@ -1564,221 +1925,172 @@ private fun CapitalCycleCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val alynColors = AlynTheme.colors
     val isRecovered = cycle.netBalance >= 0.0
     val progressFraction = (cycle.recoveryRate / 100.0).toFloat().coerceIn(0f, 1f)
 
     Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .shadow(elevation = 1.dp, shape = ShapeMD, clip = false),
-        colors = CardDefaults.cardColors(containerColor = SurfaceLight),
-        shape = ShapeMD
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
-            // Header: Purchase icon + Title + Date + Badges
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.weight(1f).padding(end = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(ShapeMD)
-                            .background(if (cycle.isActive) BrandPrimary.copy(alpha = 0.12f) else SurfaceContainer),
-                        contentAlignment = Alignment.Center
+                Row(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Surface(
+                        modifier = Modifier.size(38.dp),
+                        shape = MaterialTheme.shapes.small,
+                        color = if (cycle.isActive) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer
                     ) {
-                        Icon(
-                            imageVector = when {
-                                cycle.isActive -> Icons.Default.Autorenew
-                                cycle.isQueued -> Icons.Default.Schedule
-                                else -> Icons.Default.Inventory
-                            },
-                            contentDescription = null,
-                            tint = if (cycle.isActive) BrandPrimary else TextDark,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = when {
+                                    cycle.isActive -> Icons.Default.Autorenew
+                                    cycle.isQueued -> Icons.Default.Schedule
+                                    else -> Icons.Default.Inventory2
+                                },
+                                contentDescription = null,
+                                tint = if (cycle.isActive) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                     Spacer(Modifier.width(10.dp))
                     Column {
-                        Text(
-                            cycle.expense.title,
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, color = TextDark)
-                        )
-                        Text(
-                            dateFormatter.format(Date(cycle.expense.timestamp)),
-                            style = MaterialTheme.typography.bodySmall.copy(color = TextMuted, fontSize = 11.sp)
-                        )
+                        Text(cycle.expense.title, style = MaterialTheme.typography.titleSmall)
+                        Text(dateFormatter.format(Date(cycle.expense.timestamp)), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
 
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (cycle.isActive) {
-                        Surface(
-                            color = BrandPrimary.copy(alpha = 0.12f),
-                            shape = ShapeXL
-                        ) {
-                            Text(
-                                "ONGOING",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    color = BrandPrimary,
-                                    fontSize = 10.sp
-                                ),
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                            )
-                        }
+                        StatusPill(
+                            text = "ONGOING",
+                            color = alynColors.borrow,
+                            containerColor = alynColors.borrowContainer,
+                            showDot = false
+                        )
                     }
                     if (cycle.isQueued) {
-                        Surface(
-                            color = SurfaceContainer,
-                            shape = ShapeXL
-                        ) {
-                            Text(
-                                "QUEUED",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    color = TextMuted,
-                                    fontSize = 10.sp
-                                ),
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                            )
-                        }
+                        StatusPill(
+                            text = "QUEUED",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                            showDot = false
+                        )
                     } else {
-                        Surface(
-                            color = if (isRecovered) ColorPaid.copy(alpha = 0.12f) else ColorUnpaid.copy(alpha = 0.12f),
-                            shape = ShapeXL
-                        ) {
-                            Text(
-                                if (isRecovered) "RECOVERED" else "DEFICIT",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (isRecovered) ColorPaid else ColorUnpaid,
-                                    fontSize = 10.sp
-                                ),
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                            )
-                        }
+                        StatusPill(
+                            text = if (isRecovered) "RECOVERED" else "DEFICIT",
+                            color = if (isRecovered) alynColors.paid else alynColors.unpaid,
+                            containerColor = if (isRecovered) alynColors.paidContainer else alynColors.unpaidContainer,
+                            showDot = false
+                        )
                     }
                 }
             }
 
             Spacer(Modifier.height(10.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-            // Metrics Grid: Paid Sales, Employee Expenses, Total Cost
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                color = SurfaceContainer.copy(alpha = 0.5f),
-                shape = ShapeSM
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column {
-                        Text("Paid Sales (${cycle.periodOrderCount})", style = MaterialTheme.typography.labelSmall.copy(color = TextMuted, fontSize = 10.sp))
-                        Text(formatPeso(currencyFormatter, cycle.periodSalesTotal), style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold, color = TextDark))
-                    }
-                    Column {
-                        Text("Employee Wages", style = MaterialTheme.typography.labelSmall.copy(color = TextMuted, fontSize = 10.sp))
-                        Text(formatPeso(currencyFormatter, cycle.periodEmployeeExpenses), style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold, color = TextDark))
-                    }
-                    Column {
-                        Text("Total Period Cost", style = MaterialTheme.typography.labelSmall.copy(color = TextMuted, fontSize = 10.sp))
-                        Text(formatPeso(currencyFormatter, cycle.totalPeriodCost), style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold, color = ColorUnpaid))
-                    }
+                Column {
+                    Text("Paid Sales (${cycle.periodOrderCount})", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(formatPeso(currencyFormatter, cycle.periodSalesTotal), style = MaterialTheme.typography.titleSmall.tabularNumbers())
+                }
+                Column {
+                    Text("Emp Wages", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(formatPeso(currencyFormatter, cycle.periodEmployeeExpenses), style = MaterialTheme.typography.titleSmall.tabularNumbers())
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text("Total Cost", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(formatPeso(currencyFormatter, cycle.totalPeriodCost), style = MaterialTheme.typography.titleSmall.tabularNumbers(), color = alynColors.unpaid)
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
-
-            // Recovery Progress Bar
             LinearProgressIndicator(
                 progress = { if (cycle.isQueued) 0f else progressFraction },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(6.dp)
-                    .clip(ShapeXL),
-                color = if (isRecovered) ColorPaid else BrandPrimary,
-                trackColor = SurfaceContainer
+                    .clip(CircleShape),
+                color = if (isRecovered) alynColors.paid else alynColors.borrow,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHigh
             )
 
             Spacer(Modifier.height(8.dp))
 
-            // Bottom row: Recovery % and Net Balance
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (cycle.isQueued) "0.0% covered · Waiting in queue" else "${String.format(Locale.US, "%.1f", cycle.recoveryRate)}% covered",
-                    style = MaterialTheme.typography.labelSmall.copy(color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    text = if (cycle.isQueued) "0.0% covered · Waiting in queue"
+                    else "${String.format(Locale.US, "%.1f", cycle.recoveryRate)}% covered",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = if (cycle.isQueued) "Queued Target: " else if (isRecovered) "Net Profit: " else "Deficit: ",
-                        style = MaterialTheme.typography.labelSmall.copy(color = TextMuted, fontSize = 11.sp)
+                        text = if (cycle.isQueued) "Target: " else if (isRecovered) "Net Profit: " else "Deficit: ",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        text = (if (cycle.netBalance > 0 && !cycle.isQueued) "+" else "") + formatPeso(currencyFormatter, if (cycle.isQueued) -cycle.netBalance else cycle.netBalance),
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontWeight = FontWeight.Black,
-                            color = if (cycle.isQueued) TextMuted else if (isRecovered) ColorPaid else ColorUnpaid,
-                            fontSize = 13.sp
-                        )
+                        text = (if (cycle.netBalance > 0 && !cycle.isQueued) "+" else "") +
+                            formatPeso(currencyFormatter, if (cycle.isQueued) -cycle.netBalance else cycle.netBalance),
+                        style = MaterialTheme.typography.titleSmall.tabularNumbers().copy(fontWeight = FontWeight.Black),
+                        color = when {
+                            cycle.isQueued -> MaterialTheme.colorScheme.onSurfaceVariant
+                            isRecovered -> alynColors.paid
+                            else -> alynColors.unpaid
+                        }
                     )
                 }
             }
 
-            // Note if present
             if (!cycle.expense.note.isNullOrBlank()) {
                 Spacer(Modifier.height(6.dp))
-                Surface(
-                    color = SurfaceContainer,
-                    shape = ShapeXS
-                ) {
+                Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = MaterialTheme.shapes.extraSmall) {
                     Text(
-                        "Note: ${cycle.expense.note}",
-                        style = MaterialTheme.typography.bodySmall.copy(color = TextDark, fontSize = 11.sp),
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        text = "Note: ${cycle.expense.note}",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
             }
 
-            // Action Buttons: Edit and Delete
-            Spacer(Modifier.height(8.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(
-                    onClick = onEdit,
-                    colors = ButtonDefaults.textButtonColors(contentColor = BrandPrimary),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                ) {
-                    Icon(Icons.Default.Edit, contentDescription = "Edit", modifier = Modifier.size(14.dp))
+                TextButton(onClick = onEdit, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Edit", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Edit")
                 }
-                Spacer(Modifier.width(4.dp))
                 TextButton(
                     onClick = onDelete,
-                    colors = ButtonDefaults.textButtonColors(contentColor = ColorUnpaid),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
-                    Icon(Icons.Default.Delete, contentDescription = "Delete", modifier = Modifier.size(14.dp))
+                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Delete", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Delete")
                 }
             }
         }
     }
 }
 
-// ── Employee Expense Card ──
 @Composable
 private fun CashOutEntryCard(
     entry: CashOutEntry,
@@ -1789,44 +2101,77 @@ private fun CashOutEntryCard(
     onDelete: () -> Unit
 ) {
     Card(
-        modifier = Modifier.fillMaxWidth().shadow(elevation = 2.dp, shape = ShapeMD, clip = false),
-        colors = CardDefaults.cardColors(containerColor = SurfaceLight),
-        shape = ShapeMD,
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Person, contentDescription = null, tint = BrandPrimary, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        if (entry.cashierName.isNotBlank()) entry.cashierName else "Employee Expense",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold, color = TextDark)
-                    )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Surface(
+                        modifier = Modifier.size(34.dp),
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Default.Person, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text(
+                            text = entry.cashierName.ifBlank { "Employee Expense" },
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = dateFormatter.format(Date(entry.timestamp)),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
                 Text(
-                    formatPeso(currencyFormatter, entry.amount),
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Black, color = ColorUnpaid)
+                    text = formatPeso(currencyFormatter, entry.amount),
+                    style = MaterialTheme.typography.titleMedium.tabularNumbers().copy(fontWeight = FontWeight.Black),
+                    color = AlynTheme.colors.unpaid
                 )
             }
-            Spacer(Modifier.height(4.dp))
-            Text(dateFormatter.format(Date(entry.timestamp)), style = MaterialTheme.typography.bodySmall.copy(color = TextMuted))
+
             if (!entry.note.isNullOrBlank()) {
-                Spacer(Modifier.height(6.dp))
-                Text(entry.note, style = MaterialTheme.typography.bodySmall.copy(color = TextDark))
-            }
-            if (canModify) {
                 Spacer(Modifier.height(8.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onEdit, colors = ButtonDefaults.textButtonColors(contentColor = BrandPrimary)) {
-                        Icon(Icons.Default.Edit, contentDescription = "Edit", modifier = Modifier.size(16.dp))
+                Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.extraSmall) {
+                    Text(
+                        text = entry.note,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            if (canModify) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onEdit, modifier = Modifier.heightIn(min = 48.dp)) {
+                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Edit", fontSize = 12.sp)
+                        Text("Edit")
                     }
-                    TextButton(onClick = onDelete, colors = ButtonDefaults.textButtonColors(contentColor = ColorUnpaid)) {
-                        Icon(Icons.Default.Delete, contentDescription = "Delete", modifier = Modifier.size(16.dp))
+                    TextButton(
+                        onClick = onDelete,
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Delete", fontSize = 12.sp)
+                        Text("Delete")
                     }
                 }
             }
@@ -1834,7 +2179,6 @@ private fun CashOutEntryCard(
     }
 }
 
-// ── Employee Expense Form Dialog with 100 / 200 Quick Options ──
 @Composable
 private fun CashOutEntryFormDialog(
     entry: CashOutEntry?,
@@ -1853,10 +2197,17 @@ private fun CashOutEntryFormDialog(
 
     AlertDialog(
         onDismissRequest = { if (!isSaving) onDismiss() },
-        icon = { Icon(Icons.Default.AccountBalanceWallet, contentDescription = null, tint = BrandPrimary, modifier = Modifier.size(36.dp)) },
-        title = { Text(if (entry == null) "Log Employee Expense" else "Edit Employee Expense", fontWeight = FontWeight.Bold) },
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = MaterialTheme.shapes.extraLarge,
+        icon = { Icon(Icons.Default.AccountBalanceWallet, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(32.dp)) },
+        title = { Text(if (entry == null) "Log Employee Expense" else "Edit Employee Expense", style = MaterialTheme.typography.titleLarge) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier
+                    .imePadding()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 OutlinedTextField(
                     value = cashierName,
                     onValueChange = { cashierName = it },
@@ -1864,53 +2215,33 @@ private fun CashOutEntryFormDialog(
                     placeholder = { Text("e.g. Staff / Cashier name") },
                     singleLine = true,
                     enabled = !lockCashierName,
-                    shape = ShapeXS,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = BrandPrimary, unfocusedBorderColor = BorderLight,
-                        focusedTextColor = TextDark, unfocusedTextColor = TextDark
-                    ),
+                    shape = MaterialTheme.shapes.small,
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                // Quick Amount Presets: 100 or 200 PHP
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Quick:", style = MaterialTheme.typography.labelMedium.copy(color = TextMuted))
+                    Text("Quick:", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     listOf(100.0, 200.0).forEach { quickAmt ->
-                        val isSelected = amount == quickAmt
-                        Surface(
-                            modifier = Modifier
-                                .clip(ShapeSM)
-                                .clickable { amountText = quickAmt.toLong().toString() },
-                            color = if (isSelected) BrandPrimary else SurfaceContainer,
-                            shape = ShapeSM
-                        ) {
-                            Text(
-                                text = "₱${quickAmt.toLong()}",
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (isSelected) Color.White else TextDark
-                                ),
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                            )
-                        }
+                        FilterChip(
+                            selected = amount == quickAmt,
+                            onClick = { amountText = quickAmt.toLong().toString() },
+                            label = { Text("₱${quickAmt.toLong()}", style = MaterialTheme.typography.labelLarge) }
+                        )
                     }
                 }
 
                 OutlinedTextField(
                     value = amountText,
-                    onValueChange = { amountText = it },
+                    onValueChange = { amountText = sanitizeDecimalInput(it) },
                     label = { Text("Amount (₱)") },
+                    prefix = { Text("₱ ", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    shape = ShapeXS,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = BrandPrimary, unfocusedBorderColor = BorderLight,
-                        focusedTextColor = TextDark, unfocusedTextColor = TextDark
-                    ),
+                    shape = MaterialTheme.shapes.small,
                     modifier = Modifier.fillMaxWidth()
                 )
 
@@ -1919,11 +2250,7 @@ private fun CashOutEntryFormDialog(
                     onValueChange = { note = it },
                     label = { Text("Note (optional)") },
                     singleLine = true,
-                    shape = ShapeXS,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = BrandPrimary, unfocusedBorderColor = BorderLight,
-                        focusedTextColor = TextDark, unfocusedTextColor = TextDark
-                    ),
+                    shape = MaterialTheme.shapes.small,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -1932,16 +2259,17 @@ private fun CashOutEntryFormDialog(
             Button(
                 onClick = { onSave(cashierName.trim(), amount ?: 0.0, note.trim().ifBlank { null }) },
                 enabled = canSave,
-                colors = ButtonDefaults.buttonColors(containerColor = BrandPrimary)
+                modifier = Modifier.heightIn(min = 48.dp)
             ) { Text(if (isSaving) "Saving…" else "Save") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !isSaving) { Text("Cancel") }
+            TextButton(onClick = onDismiss, enabled = !isSaving, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cancel")
+            }
         }
     )
 }
 
-// ── Store Operational Expense Form Dialog ──
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun OperationalExpenseFormDialog(
@@ -1953,10 +2281,10 @@ private fun OperationalExpenseFormDialog(
     var title by remember { mutableStateOf(entry?.title ?: "") }
     var amountText by remember { mutableStateOf(entry?.amount?.let(::formatDraftAmount) ?: "") }
     var note by remember { mutableStateOf(entry?.note ?: "") }
-    var expenseTimestamp by remember { mutableStateOf(entry?.timestamp ?: System.currentTimeMillis()) }
+    var expenseTimestamp by remember { mutableLongStateOf(entry?.timestamp ?: System.currentTimeMillis()) }
     var showDatePicker by remember { mutableStateOf(false) }
 
-    val displayDateFormat = remember { SimpleDateFormat("MMM d, yyyy", Locale.getDefault()) }
+    val displayDateFormat = remember { shopDateFormat("MMM d, yyyy") }
     val datePickerState = rememberDatePickerState(initialSelectedDateMillis = expenseTimestamp)
 
     val amount = amountText.toDoubleOrNull()
@@ -1969,7 +2297,7 @@ private fun OperationalExpenseFormDialog(
                 TextButton(onClick = {
                     datePickerState.selectedDateMillis?.let { expenseTimestamp = it }
                     showDatePicker = false
-                }) { Text("OK") }
+                }) { Text("Apply") }
             },
             dismissButton = {
                 TextButton(onClick = { showDatePicker = false }) { Text("Cancel") }
@@ -1984,36 +2312,36 @@ private fun OperationalExpenseFormDialog(
 
     AlertDialog(
         onDismissRequest = { if (!isSaving) onDismiss() },
-        icon = { Icon(Icons.Default.LocalShipping, contentDescription = null, tint = BrandPrimary, modifier = Modifier.size(36.dp)) },
-        title = { Text(if (entry == null) "Log Store Expense" else "Edit Store Expense", fontWeight = FontWeight.Bold) },
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = MaterialTheme.shapes.extraLarge,
+        icon = { Icon(Icons.Default.LocalShipping, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(32.dp)) },
+        title = { Text(if (entry == null) "Log Store Expense" else "Edit Store Expense", style = MaterialTheme.typography.titleLarge) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier
+                    .imePadding()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
-                    label = { Text("Expense Title (e.g. Feeds Delivery)") },
+                    label = { Text("Expense Title") },
                     placeholder = { Text("e.g. Feeds Delivery, Supplies") },
                     singleLine = true,
-                    shape = ShapeXS,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = BrandPrimary, unfocusedBorderColor = BorderLight,
-                        focusedTextColor = TextDark, unfocusedTextColor = TextDark
-                    ),
+                    shape = MaterialTheme.shapes.small,
                     modifier = Modifier.fillMaxWidth()
                 )
 
                 OutlinedTextField(
                     value = amountText,
-                    onValueChange = { amountText = it },
+                    onValueChange = { amountText = sanitizeDecimalInput(it) },
                     label = { Text("Amount (₱)") },
+                    prefix = { Text("₱ ", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold) },
                     placeholder = { Text("e.g. 10000") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    shape = ShapeXS,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = BrandPrimary, unfocusedBorderColor = BorderLight,
-                        focusedTextColor = TextDark, unfocusedTextColor = TextDark
-                    ),
+                    shape = MaterialTheme.shapes.small,
                     modifier = Modifier.fillMaxWidth()
                 )
 
@@ -2022,21 +2350,18 @@ private fun OperationalExpenseFormDialog(
                     onValueChange = { note = it },
                     label = { Text("Note / Supplier (optional)") },
                     singleLine = true,
-                    shape = ShapeXS,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = BrandPrimary, unfocusedBorderColor = BorderLight,
-                        focusedTextColor = TextDark, unfocusedTextColor = TextDark
-                    ),
+                    shape = MaterialTheme.shapes.small,
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                // Date Picker Surface
                 Surface(
                     onClick = { showDatePicker = true },
-                    shape = ShapeXS,
-                    color = SurfaceContainer,
-                    border = BorderStroke(1.dp, BorderLight),
-                    modifier = Modifier.fillMaxWidth()
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -2044,14 +2369,14 @@ private fun OperationalExpenseFormDialog(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.CalendarMonth, contentDescription = null, tint = BrandPrimary, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
+                            Icon(Icons.Default.CalendarMonth, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(10.dp))
                             Column {
-                                Text("Expense Date", style = MaterialTheme.typography.labelSmall.copy(color = TextMuted, fontSize = 10.sp))
-                                Text(displayDateFormat.format(Date(expenseTimestamp)), style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold, color = TextDark))
+                                Text("Expense Date", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(displayDateFormat.format(Date(expenseTimestamp)), style = MaterialTheme.typography.titleSmall)
                             }
                         }
-                        Text("Change", style = MaterialTheme.typography.labelSmall.copy(color = BrandPrimary, fontWeight = FontWeight.Bold))
+                        Text("Change", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                     }
                 }
             }
@@ -2060,14 +2385,128 @@ private fun OperationalExpenseFormDialog(
             Button(
                 onClick = { onSave(title.trim(), amount ?: 0.0, note.trim().ifBlank { null }, expenseTimestamp) },
                 enabled = canSave,
-                colors = ButtonDefaults.buttonColors(containerColor = BrandPrimary)
+                modifier = Modifier.heightIn(min = 48.dp)
             ) { Text(if (isSaving) "Saving…" else "Save") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !isSaving) { Text("Cancel") }
+            TextButton(onClick = onDismiss, enabled = !isSaving, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cancel")
+            }
         }
     )
 }
 
 private fun formatDraftAmount(value: Double): String =
     if (value == value.toLong().toDouble()) value.toLong().toString() else value.toString()
+
+private val PreviewCashEntries = listOf(
+    CashOutEntry(id = 1, cashierName = "Luigi", amount = 200.0, note = "Daily allowance", timestamp = 1798256000000L),
+    CashOutEntry(id = 2, cashierName = "Maria", amount = 100.0, note = "Lunch / fare", timestamp = 1798242000000L)
+)
+
+private val PreviewOpExpense = OperationalExpense(
+    id = 1,
+    title = "B-Meg Feeds Delivery (25 sacks)",
+    amount = 18500.0,
+    note = "Supplier: North Poultry Dist.",
+    timestamp = 1798170000000L
+)
+
+@Preview(name = "Cash Log — Employee Light", showBackground = true, widthDp = 390, heightDp = 844)
+@Composable
+private fun CashLogEmployeeLightPreview() {
+    MyApplicationTheme(darkTheme = false, windowInfo = calculateWindowInfo(390)) {
+        CashLogScreenContent(
+            activeTab = "EMPLOYEE",
+            isAdmin = true,
+            currentRole = Role.ADMIN,
+            currentCashierName = "Alyn",
+            entries = PreviewCashEntries,
+            allEntriesCount = 2,
+            todayTotal = 300.0,
+            dateFilter = null,
+            operationalReport = OperationalReportSummary(),
+            operationalHorizon = TimeHorizon.ALL,
+            operationalCustomStartDate = null,
+            operationalCustomEndDate = null,
+            operationalCycles = emptyList(),
+            capitalRecoveryOverview = CapitalRecoveryOverview(0.0, true, 0.0, 100.0, 0, 0.0, 0),
+            isLoading = false,
+            errorMessage = null,
+            onSelectTab = {},
+            onOpenDatePicker = {},
+            onClearDateFilter = {},
+            onAddCashOut = {},
+            onEditCashOut = {},
+            onDeleteCashOut = {},
+            onSelectOperationalHorizon = {},
+            onOpenOperationalDateRange = {},
+            onAddOperationalExpense = {},
+            onEditOperationalExpense = {},
+            onDeleteOperationalExpense = {},
+            onRetryLoad = {}
+        )
+    }
+}
+
+@Preview(name = "Cash Log — Operational Dark", showBackground = true, widthDp = 390, heightDp = 844)
+@Composable
+private fun CashLogOperationalDarkPreview() {
+    MyApplicationTheme(darkTheme = true, windowInfo = calculateWindowInfo(390)) {
+        CashLogScreenContent(
+            activeTab = "OPERATIONAL",
+            isAdmin = true,
+            currentRole = Role.ADMIN,
+            currentCashierName = "Alyn",
+            entries = PreviewCashEntries,
+            allEntriesCount = 2,
+            todayTotal = 300.0,
+            dateFilter = null,
+            operationalReport = OperationalReportSummary(
+                rangeLabel = "All Time",
+                totalSales = 24200.0,
+                totalStoreExpenses = 18500.0,
+                totalEmployeeExpenses = 300.0,
+                totalExpenses = 18800.0,
+                netProfit = 5400.0,
+                isProfitable = true,
+                profitMargin = 22.3,
+                recoveryRate = 128.7,
+                totalOrders = 32,
+                filteredStoreExpenses = listOf(PreviewOpExpense)
+            ),
+            operationalHorizon = TimeHorizon.ALL,
+            operationalCustomStartDate = null,
+            operationalCustomEndDate = null,
+            operationalCycles = listOf(
+                OperationalCycleSummary(
+                    expense = PreviewOpExpense,
+                    periodStartTimestamp = 1798170000000L,
+                    periodEndTimestamp = null,
+                    periodSalesTotal = 24200.0,
+                    periodOrderCount = 32,
+                    periodEmployeeExpenses = 300.0,
+                    totalPeriodCost = 18800.0,
+                    netBalance = 5400.0,
+                    recoveryRate = 128.7,
+                    isActive = true
+                )
+            ),
+            capitalRecoveryOverview = CapitalRecoveryOverview(5400.0, true, 0.0, 128.7, 0, 0.0, 1),
+            isLoading = false,
+            errorMessage = null,
+            onSelectTab = {},
+            onOpenDatePicker = {},
+            onClearDateFilter = {},
+            onAddCashOut = {},
+            onEditCashOut = {},
+            onDeleteCashOut = {},
+            onSelectOperationalHorizon = {},
+            onOpenOperationalDateRange = {},
+            onAddOperationalExpense = {},
+            onEditOperationalExpense = {},
+            onDeleteOperationalExpense = {},
+            onRetryLoad = {}
+        )
+    }
+}

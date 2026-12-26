@@ -1,12 +1,22 @@
 package com.example.ui.theme
 
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Shapes
 import androidx.compose.ui.unit.dp
 
-// Shared corner-radius scale so every card/button/chip/sheet pulls from one set of
-// values instead of one-off RoundedCornerShape(n.dp) calls scattered per screen.
-val ShapeXS = RoundedCornerShape(8.dp)   // small chips, inline badges
-val ShapeSM = RoundedCornerShape(12.dp)  // list rows, inputs
-val ShapeMD = RoundedCornerShape(16.dp)  // standard cards
-val ShapeLG = RoundedCornerShape(20.dp)  // prominent cards, dialogs
-val ShapeXL = RoundedCornerShape(28.dp)  // hero cards, bottom sheets
+// Material 3 shape scale wired directly into MaterialTheme.shapes so every
+// chip, input, card, dialog, and bottom sheet shares consistent radii.
+val AlynShapes = Shapes(
+    extraSmall = RoundedCornerShape(8.dp),   // inline pills, micro badges
+    small = RoundedCornerShape(12.dp),       // inputs, compact rows, buttons
+    medium = RoundedCornerShape(16.dp),      // standard cards, action bars
+    large = RoundedCornerShape(20.dp),       // prominent cards, dialogs
+    extraLarge = RoundedCornerShape(28.dp)   // hero cards, search bars, sheets
+)
+
+// Backwards-compatible aliases inside ui/theme.
+val ShapeXS = AlynShapes.extraSmall
+val ShapeSM = AlynShapes.small
+val ShapeMD = AlynShapes.medium
+val ShapeLG = AlynShapes.large
+val ShapeXL = AlynShapes.extraLarge

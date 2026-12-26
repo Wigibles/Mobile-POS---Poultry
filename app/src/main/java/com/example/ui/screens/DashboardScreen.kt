@@ -1,66 +1,49 @@
 package com.example.ui.screens
 
-import android.widget.Toast
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.slideInVertically
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.layout.ContentScale
-import coil.compose.AsyncImage
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role as SemanticsRole
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.Product
 import com.example.data.Role
-import com.example.ui.theme.*
-import com.example.viewmodel.ChartDataPoint
-import com.example.viewmodel.POSViewModel
 import com.example.data.TimeHorizon
 import com.example.data.shopDateFormat
+import com.example.ui.theme.*
+import com.example.viewmodel.BorrowStats
+import com.example.viewmodel.ChartDataPoint
+import com.example.viewmodel.POSViewModel
+import com.example.viewmodel.RangeSalesStats
 import java.text.NumberFormat
 import java.util.Date
 import java.util.Locale
@@ -70,261 +53,68 @@ import java.util.Locale
 fun DashboardScreen(
     viewModel: POSViewModel,
     onEnterPOS: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    themeMode: ThemeMode = ThemeMode.LIGHT,
+    onThemeModeChange: (ThemeMode) -> Unit = {}
 ) {
-    val stats by viewModel.dashboardStats.collectAsState()
-    val rangeStats by viewModel.dashboardRangeStats.collectAsState()
-    val dashboardHorizon by viewModel.dashboardHorizon.collectAsState()
-    val customDashboardDate by viewModel.customDashboardDate.collectAsState()
-    val allTxs by viewModel.transactions.collectAsState()
-    val productList by viewModel.products.collectAsState()
-    val todayExpenseTotal by viewModel.todayExpenseTotal.collectAsState()
-    val borrowStats by viewModel.borrowStats.collectAsState()
-    val unpaidCustomers by viewModel.unpaidCustomers.collectAsState()
-    val chartData by viewModel.salesChartData.collectAsState()
-    val chartPeriod by viewModel.chartPeriod.collectAsState()
-    val context = LocalContext.current
+    val rangeStats by viewModel.dashboardRangeStats.collectAsStateWithLifecycle()
+    val dashboardHorizon by viewModel.dashboardHorizon.collectAsStateWithLifecycle()
+    val productList by viewModel.products.collectAsStateWithLifecycle()
+    val borrowStats by viewModel.borrowStats.collectAsStateWithLifecycle()
+    val unpaidCustomers by viewModel.unpaidCustomers.collectAsStateWithLifecycle()
+    val chartData by viewModel.salesChartData.collectAsStateWithLifecycle()
+    val chartPeriod by viewModel.chartPeriod.collectAsStateWithLifecycle()
+    val storeSettings by viewModel.storeSettings.collectAsStateWithLifecycle()
+    val currentRole by viewModel.currentRole.collectAsStateWithLifecycle()
+    val currentCashierName by viewModel.currentCashierName.collectAsStateWithLifecycle()
+    val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
+    val pendingSyncCount by viewModel.pendingSyncCount.collectAsStateWithLifecycle()
+    val isOfflineSyncing by viewModel.isOfflineSyncing.collectAsStateWithLifecycle()
+    val isLoading by viewModel.isTransactionsLoading.collectAsStateWithLifecycle()
+    val lastDataError by viewModel.lastDataError.collectAsStateWithLifecycle()
+    val isClearing by viewModel.isClearingData.collectAsStateWithLifecycle()
+    val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
+    val isResyncingSheets by viewModel.isResyncingSheets.collectAsStateWithLifecycle()
 
-    val currencyFormatter = NumberFormat.getCurrencyInstance(Locale.forLanguageTag("en-PH"))
     val dateOnlyFormat = remember { shopDateFormat("yyyy-MM-dd") }
-
-    val availableDates = remember(allTxs) {
-        allTxs.map { dateOnlyFormat.format(Date(it.timestamp)) }.distinct().sortedDescending()
-    }
-
-    var showDashboardDateRangePicker by remember { mutableStateOf(false) }
-    val dashboardDateRangePickerState = rememberDateRangePickerState()
-
-    var showSettings by remember { mutableStateOf(false) }
-    var showClearDialog by remember { mutableStateOf(false) }
-    var showManagePins by remember { mutableStateOf(false) }
-    val isClearing by viewModel.isClearingData.collectAsState()
-    val isSyncing by viewModel.isSyncing.collectAsState()
-    val isResyncingSheets by viewModel.isResyncingSheets.collectAsState()
-    val currentRole by viewModel.currentRole.collectAsState()
     val isAdmin = currentRole == Role.ADMIN
 
-    var hasLaunched by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { hasLaunched = true }
+    var showDashboardDateRangePicker by rememberSaveable { mutableStateOf(false) }
+    val dashboardDateRangePickerState = rememberDateRangePickerState()
 
-    Column(
+    var showSettings by rememberSaveable { mutableStateOf(false) }
+    var showClearDialog by rememberSaveable { mutableStateOf(false) }
+    var showChangePassword by rememberSaveable { mutableStateOf(false) }
+
+    DashboardScreenContent(
+        shopName = storeSettings.shopName.ifBlank { "Alyn's Poultry Supply" },
+        staffName = currentCashierName,
+        isAdmin = isAdmin,
+        defaultLowStockThreshold = storeSettings.lowStockThreshold,
+        rangeStats = rangeStats,
+        dashboardHorizon = dashboardHorizon,
+        products = productList,
+        borrowStats = borrowStats,
+        unpaidCustomers = unpaidCustomers,
+        chartData = chartData,
+        chartPeriod = chartPeriod,
+        isOnline = isOnline,
+        pendingSyncCount = pendingSyncCount,
+        isOfflineSyncing = isOfflineSyncing,
+        isLoading = isLoading,
+        errorMessage = lastDataError,
+        onRetryLoad = { viewModel.retryLoadData() },
+        onSyncNow = { viewModel.syncNow() },
+        onHorizonChange = { viewModel.setDashboardHorizon(it) },
+        onPickDateRange = { showDashboardDateRangePicker = true },
+        onPeriodChange = { viewModel.setChartPeriod(it) },
+        onOpenSettings = { showSettings = true },
+        onEnterPOS = onEnterPOS,
+        onNavigateHistory = { viewModel.navigateTo("TRANSACTIONS") },
+        onNavigateExpenses = { viewModel.navigateTo("CASH_LOG") },
+        onNavigateInventory = { if (isAdmin) viewModel.navigateTo("INVENTORY") else onEnterPOS() },
         modifier = modifier
-            .fillMaxSize()
-            .background(BackgroundLight)
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 12.dp)
-    ) {
-        StaggeredFadeSlide(visible = hasLaunched, delayMs = 0) {
-            ModernHeader(onSettingsClick = { showSettings = true })
-        }
-
-        // Offline / pending-sync indicator — only visible when relevant
-        val isOnline by viewModel.isOnline.collectAsState()
-        val pendingCount by viewModel.pendingSyncCount.collectAsState()
-        val syncInProgress by viewModel.isOfflineSyncing.collectAsState()
-        if (!isOnline || pendingCount > 0) {
-            Spacer(Modifier.height(10.dp))
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(
-                    containerColor = if (!isOnline) ColorUnpaid.copy(alpha = 0.10f) else BrandPrimary.copy(alpha = 0.12f)
-                ),
-                shape = ShapeSM
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        if (!isOnline) Icons.Default.CloudOff else Icons.Default.Sync,
-                        contentDescription = null,
-                        tint = if (!isOnline) ColorUnpaid else BrandPrimary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        if (!isOnline) "You're offline — sales & expenses are saved locally and will sync when connected."
-                        else if (syncInProgress) "Syncing $pendingCount pending record(s)…"
-                        else "$pendingCount pending record(s) waiting to sync.",
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            color = if (!isOnline) ColorUnpaid else BrandPrimary,
-                            fontWeight = FontWeight.Medium
-                        )
-                    )
-                    if (pendingCount > 0 && isOnline && !syncInProgress) {
-                        Spacer(Modifier.weight(1f))
-                        TextButton(onClick = { viewModel.syncNow() }) {
-                            Text("Sync now", color = BrandPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                        }
-                    }
-                }
-            }
-        }
-
-        Spacer(Modifier.height(20.dp))
-
-        StaggeredFadeSlide(visible = hasLaunched, delayMs = 80) {
-            HeroSalesCard(
-                rangeLabel = rangeStats.rangeLabel,
-                totalSales = rangeStats.totalSales,
-                paidAmount = rangeStats.paidAmount,
-                unpaidAmount = rangeStats.unpaidAmount,
-                formatter = currencyFormatter,
-                selectedHorizon = dashboardHorizon,
-                onHorizonChange = { viewModel.setDashboardHorizon(it) },
-                onPickDate = { showDashboardDateRangePicker = true }
-            )
-        }
-
-        Spacer(Modifier.height(16.dp))
-
-        StaggeredFadeSlide(visible = hasLaunched, delayMs = 160) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    ModernStatTile(
-                        modifier = Modifier.weight(1f),
-                        icon = Icons.AutoMirrored.Filled.ReceiptLong,
-                        gradientStart = BrandPrimary,
-                        gradientEnd = BrandSecondary,
-                        value = rangeStats.salesCount.toDouble(),
-                        format = { it.toInt().toString() },
-                        label = "Transactions"
-                    )
-                    ModernStatTile(
-                        modifier = Modifier.weight(1f),
-                        icon = Icons.Default.ShoppingCart,
-                        gradientStart = Color(0xFFE8913A),
-                        gradientEnd = Color(0xFFF4B35E),
-                        value = rangeStats.expenseTotal,
-                        format = { formatPeso(currencyFormatter, it) },
-                        label = "Period Expenses",
-                        labelColor = Color(0xFFB8731F)
-                    )
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    ModernStatTile(
-                        modifier = Modifier.weight(1f),
-                        icon = Icons.Default.People,
-                        gradientStart = Color(0xFF6B5B9E),
-                        gradientEnd = Color(0xFF8F7DC4),
-                        value = borrowStats.totalOutstanding,
-                        format = { formatPeso(currencyFormatter, it) },
-                        label = "Outstanding Borrows",
-                        subtitle = "${borrowStats.outstandingCount} open · oldest ${borrowStats.oldestDays}d"
-                    )
-                    ModernStatTile(
-                        modifier = Modifier.weight(1f),
-                        icon = Icons.Default.AccountBalanceWallet,
-                        gradientStart = ColorPaid,
-                        gradientEnd = ColorPaid.copy(alpha = 0.7f),
-                        value = rangeStats.netAmount,
-                        format = { formatPeso(currencyFormatter, it) },
-                        label = "Net Income"
-                    )
-                }
-            }
-        }
-
-        Spacer(Modifier.height(24.dp))
-
-        StaggeredFadeSlide(visible = hasLaunched, delayMs = 240) {
-            SectionHeader(
-                title = "Products",
-                actionLabel = "View all",
-                onAction = { viewModel.navigateTo("INVENTORY") }
-            )
-            Spacer(Modifier.height(10.dp))
-            if (productList.isEmpty()) {
-                Text(
-                    "No products yet",
-                    style = MaterialTheme.typography.bodySmall.copy(color = TextMuted),
-                    modifier = Modifier.padding(vertical = 8.dp)
-                )
-            } else {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    items(productList, key = { it.id }) { product ->
-                        ProductSnapshotCard(product = product)
-                    }
-                }
-            }
-        }
-
-        Spacer(Modifier.height(24.dp))
-
-        if (unpaidCustomers.isNotEmpty()) {
-            StaggeredFadeSlide(visible = hasLaunched, delayMs = 280) {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .shadow(elevation = 4.dp, shape = ShapeLG, clip = false)
-                        .pressScale(onClick = { viewModel.navigateTo("TRANSACTIONS") }),
-                    colors = CardDefaults.cardColors(containerColor = SurfaceLight),
-                    shape = ShapeLG,
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(ColorUnpaid.copy(alpha = 0.12f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                Icons.Default.PersonOff,
-                                contentDescription = null,
-                                tint = ColorUnpaid,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Spacer(Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "${unpaidCustomers.size} customer${if (unpaidCustomers.size != 1) "s" else ""} with unpaid balances",
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    color = TextDark
-                                )
-                            )
-                            Text(
-                                text = unpaidCustomers.take(3).joinToString(" · "),
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    color = TextMuted,
-                                    fontSize = 11.sp
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Icon(
-                            Icons.Default.ChevronRight,
-                            contentDescription = "View",
-                            tint = TextMuted,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-                Spacer(Modifier.height(16.dp))
-            }
-        }
-
-        StaggeredFadeSlide(visible = hasLaunched, delayMs = 320) {
-            ModernSalesChart(
-                chartData = chartData,
-                chartPeriod = chartPeriod,
-                onPeriodChange = { viewModel.setChartPeriod(it) },
-                onViewAll = { viewModel.navigateTo("TRANSACTIONS") }
-            )
-        }
-
-        Spacer(Modifier.height(72.dp))
-    }
+    )
 
     if (showDashboardDateRangePicker) {
         DatePickerDialog(
@@ -342,7 +132,7 @@ fun DashboardScreen(
                         showDashboardDateRangePicker = false
                     },
                     enabled = dashboardDateRangePickerState.selectedStartDateMillis != null
-                ) { Text("OK") }
+                ) { Text("Apply") }
             },
             dismissButton = {
                 TextButton(onClick = {
@@ -360,16 +150,26 @@ fun DashboardScreen(
     }
 
     if (showSettings) {
-        ModernSettingsDialog(
+        DashboardSettingsSheet(
             isAdmin = isAdmin,
             isSyncing = isSyncing,
             isResyncingSheets = isResyncingSheets,
             isClearing = isClearing,
             currentRole = currentRole,
+            themeMode = themeMode,
+            onThemeModeChange = onThemeModeChange,
             onDismiss = { showSettings = false },
-            onSync = { _ -> viewModel.syncData { } },
+            onSync = {
+                viewModel.syncData { total ->
+                    viewModel.notifyUser("Cloud sync OK · $total total record(s) verified.")
+                }
+            },
             onResyncToSheets = { viewModel.resyncToSheets() },
-            onManagePins = { showManagePins = true },
+            onCheckUpdates = {
+                showSettings = false
+                viewModel.checkForAppUpdate(manual = true)
+            },
+            onChangePassword = { showChangePassword = true },
             onClearData = { showClearDialog = true },
             onLogout = {
                 viewModel.logout()
@@ -378,10 +178,18 @@ fun DashboardScreen(
         )
     }
 
-    if (showManagePins) {
-        ManagePinsDialog(
-            viewModel = viewModel,
-            onDismiss = { showManagePins = false }
+    if (showChangePassword) {
+        ChangePasswordDialog(
+            onSubmit = { newPassword, onResult ->
+                viewModel.changePassword(newPassword) { success, message ->
+                    if (success) {
+                        viewModel.notifyUser("Password updated.")
+                        showChangePassword = false
+                    }
+                    onResult(success, message)
+                }
+            },
+            onDismiss = { showChangePassword = false }
         )
     }
 
@@ -389,11 +197,11 @@ fun DashboardScreen(
         ClearDataDialog(
             isClearing = isClearing,
             onDismiss = { showClearDialog = false },
-            onConfirm = { _ ->
+            onConfirm = {
                 viewModel.clearAllData { count ->
                     showClearDialog = false
                     showSettings = false
-                    Toast.makeText(context, "$count records deleted", Toast.LENGTH_SHORT).show()
+                    viewModel.notifyUser("$count records deleted.")
                 }
             }
         )
@@ -401,104 +209,239 @@ fun DashboardScreen(
 }
 
 @Composable
-private fun StaggeredFadeSlide(
-    visible: Boolean,
-    delayMs: Int = 0,
-    content: @Composable ColumnScope.() -> Unit
+fun DashboardScreenContent(
+    shopName: String,
+    staffName: String?,
+    isAdmin: Boolean,
+    defaultLowStockThreshold: Double,
+    rangeStats: RangeSalesStats,
+    dashboardHorizon: TimeHorizon,
+    products: List<Product>,
+    borrowStats: BorrowStats,
+    unpaidCustomers: List<String>,
+    chartData: List<ChartDataPoint>,
+    chartPeriod: String,
+    isOnline: Boolean,
+    pendingSyncCount: Int,
+    isOfflineSyncing: Boolean,
+    isLoading: Boolean,
+    errorMessage: String?,
+    onRetryLoad: () -> Unit,
+    onSyncNow: () -> Unit,
+    onHorizonChange: (TimeHorizon) -> Unit,
+    onPickDateRange: () -> Unit,
+    onPeriodChange: (String) -> Unit,
+    onOpenSettings: () -> Unit,
+    onEnterPOS: () -> Unit,
+    onNavigateHistory: () -> Unit,
+    onNavigateExpenses: () -> Unit,
+    onNavigateInventory: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    val show by animateFloatAsState(
-        targetValue = if (visible) 1f else 0f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessLow
-        ),
-        label = "staggered"
-    )
-    AnimatedVisibility(
-        visible = show > 0.01f,
-        enter = fadeIn(animationSpec = tween(400, delayMs)) +
-                slideInVertically(
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessMedium
-                    ),
-                    initialOffsetY = { it / 2 }
-                )
+    val currencyFormatter = remember { NumberFormat.getCurrencyInstance(Locale.forLanguageTag("en-PH")) }
+    val spacing = AlynTheme.spacing
+    val windowInfo = AlynTheme.windowInfo
+    val shellBottomPadding = LocalShellBottomPadding.current
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = windowInfo.horizontalPadding, vertical = spacing.sm),
+        verticalArrangement = Arrangement.spacedBy(spacing.md)
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            content()
+        DashboardHeader(
+            shopName = shopName,
+            staffName = staffName,
+            isAdmin = isAdmin,
+            onEnterPOS = onEnterPOS,
+            onSettingsClick = onOpenSettings
+        )
+
+        AlynSyncBanner(
+            isOnline = isOnline,
+            pendingCount = pendingSyncCount,
+            isSyncing = isOfflineSyncing,
+            onSyncNow = onSyncNow
+        )
+
+        if (errorMessage != null) {
+            AlynErrorBanner(message = errorMessage, onRetry = onRetryLoad)
         }
+
+        if (isLoading && products.isEmpty() && rangeStats.salesCount == 0) {
+            AlynLoadingState(message = "Loading dashboard snapshot…", cardCount = 4)
+        } else if (windowInfo.isExpanded) {
+            // Adaptive Tablet Two-Column Dashboard
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(spacing.lg),
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(spacing.md)
+                ) {
+                    HeroSalesCard(
+                        rangeLabel = rangeStats.rangeLabel,
+                        totalSales = rangeStats.totalSales,
+                        paidAmount = rangeStats.paidAmount,
+                        unpaidAmount = rangeStats.unpaidAmount,
+                        formatter = currencyFormatter,
+                        selectedHorizon = dashboardHorizon,
+                        onHorizonChange = onHorizonChange,
+                        onPickDate = onPickDateRange
+                    )
+
+                    DashboardKpiGrid(
+                        rangeStats = rangeStats,
+                        borrowStats = borrowStats,
+                        isAdmin = isAdmin,
+                        currencyFormatter = currencyFormatter,
+                        onOpenTransactions = onNavigateHistory,
+                        onOpenExpenses = onNavigateExpenses
+                    )
+
+                    if (unpaidCustomers.isNotEmpty()) {
+                        UnpaidCustomersBanner(
+                            unpaidCustomers = unpaidCustomers,
+                            onClick = onNavigateHistory
+                        )
+                    }
+                }
+
+                Column(
+                    modifier = Modifier.weight(1.1f),
+                    verticalArrangement = Arrangement.spacedBy(spacing.md)
+                ) {
+                    ModernSalesChart(
+                        chartData = chartData,
+                        chartPeriod = chartPeriod,
+                        onPeriodChange = onPeriodChange,
+                        onViewAll = onNavigateHistory
+                    )
+
+                    DashboardProductsSection(
+                        products = products,
+                        defaultLowStockThreshold = defaultLowStockThreshold,
+                        isAdmin = isAdmin,
+                        onProductClick = if (isAdmin) onNavigateInventory else onEnterPOS,
+                        onViewAll = onNavigateInventory
+                    )
+                }
+            }
+        } else {
+            // Compact & Medium Single-Column Dashboard
+            HeroSalesCard(
+                rangeLabel = rangeStats.rangeLabel,
+                totalSales = rangeStats.totalSales,
+                paidAmount = rangeStats.paidAmount,
+                unpaidAmount = rangeStats.unpaidAmount,
+                formatter = currencyFormatter,
+                selectedHorizon = dashboardHorizon,
+                onHorizonChange = onHorizonChange,
+                onPickDate = onPickDateRange
+            )
+
+            DashboardKpiGrid(
+                rangeStats = rangeStats,
+                borrowStats = borrowStats,
+                isAdmin = isAdmin,
+                currencyFormatter = currencyFormatter,
+                onOpenTransactions = onNavigateHistory,
+                onOpenExpenses = onNavigateExpenses
+            )
+
+            if (unpaidCustomers.isNotEmpty()) {
+                UnpaidCustomersBanner(
+                    unpaidCustomers = unpaidCustomers,
+                    onClick = onNavigateHistory
+                )
+            }
+
+            DashboardProductsSection(
+                products = products,
+                defaultLowStockThreshold = defaultLowStockThreshold,
+                isAdmin = isAdmin,
+                onProductClick = if (isAdmin) onNavigateInventory else onEnterPOS,
+                onViewAll = onNavigateInventory
+            )
+
+            ModernSalesChart(
+                chartData = chartData,
+                chartPeriod = chartPeriod,
+                onPeriodChange = onPeriodChange,
+                onViewAll = onNavigateHistory
+            )
+        }
+
+        Spacer(Modifier.height(shellBottomPadding + spacing.md))
     }
 }
 
 @Composable
-private fun ModernHeader(onSettingsClick: () -> Unit) {
+private fun DashboardHeader(
+    shopName: String,
+    staffName: String?,
+    isAdmin: Boolean,
+    onEnterPOS: () -> Unit,
+    onSettingsClick: () -> Unit
+) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp, bottom = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .weight(1f)
-                .clip(ShapeMD)
-                .background(SurfaceLight.copy(alpha = 0.85f))
-                .padding(horizontal = 14.dp, vertical = 10.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(Brush.linearGradient(listOf(BrandPrimary, BrandSecondary))),
-                contentAlignment = Alignment.Center
+        AlynBrandMark(size = 42.dp, iconSize = 21.dp)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = shopName,
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            val roleTag = if (isAdmin) "Owner / Admin" else "Cashier"
+            val sub = if (!staffName.isNullOrBlank()) "$staffName · $roleTag" else roleTag
+            Text(
+                text = sub,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        if (AlynTheme.windowInfo.isMediumOrLarger) {
+            Button(
+                onClick = onEnterPOS,
+                shape = CircleShape,
+                modifier = Modifier.height(48.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Default.Storefront,
-                    contentDescription = "Store",
-                    tint = Color.White,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-            Spacer(Modifier.width(12.dp))
-            Column {
-                Text(
-                    text = "Alyn's Poultry Supply",
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontWeight = FontWeight.Bold,
-                        color = TextDark
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "Poultry & Farm Supplies",
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        color = TextMuted,
-                        fontSize = 11.sp
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Icon(Icons.Default.PointOfSale, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Open POS", style = MaterialTheme.typography.labelLarge)
             }
         }
 
-        Spacer(Modifier.width(10.dp))
-
-        Box(
-            modifier = Modifier
-                .size(48.dp)
-                .clip(ShapeMD)
-                .background(SurfaceLight.copy(alpha = 0.85f))
-                .pressScale(onClick = onSettingsClick),
-            contentAlignment = Alignment.Center
+        Surface(
+            onClick = onSettingsClick,
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.size(48.dp)
         ) {
-            Icon(
-                imageVector = Icons.Default.Settings,
-                contentDescription = "Settings",
-                tint = TextMuted,
-                modifier = Modifier.size(22.dp)
-            )
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Default.Settings,
+                    contentDescription = "Settings",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
         }
     }
 }
@@ -514,49 +457,34 @@ private fun HeroSalesCard(
     onHorizonChange: (TimeHorizon) -> Unit,
     onPickDate: () -> Unit
 ) {
+    val alynColors = AlynTheme.colors
+
     Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .shadow(elevation = 12.dp, shape = ShapeXL, clip = false),
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(containerColor = Color.Transparent),
-        shape = ShapeXL,
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(
-                    Brush.verticalGradient(
-                        colors = listOf(BrandPrimary, BrandSecondary),
-                        startY = 0f,
-                        endY = Float.POSITIVE_INFINITY
+                    Brush.linearGradient(
+                        colors = listOf(alynColors.heroGradientStart, alynColors.heroGradientEnd)
                     )
                 )
-                .drawWithContent {
-                    drawContent()
-                    val stroke = Stroke(
-                        width = 1.5f,
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f))
-                    )
-                    drawRoundRect(
-                        brush = Brush.horizontalGradient(
-                            listOf(Color.White.copy(alpha = 0.25f), Color.White.copy(alpha = 0.05f))
-                        ),
-                        cornerRadius = CornerRadius(28.dp.toPx()),
-                        style = stroke
-                    )
-                }
                 .padding(20.dp)
         ) {
             Column {
-                // Time Horizon Preset Tabs inside card header
+                // Time Horizon Presets Row — strict ≥48dp targets + TalkBack selectableGroup semantics
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(ShapeMD)
-                        .background(Color.Black.copy(alpha = 0.15f))
+                        .clip(MaterialTheme.shapes.small)
+                        .background(alynColors.heroTrackSurface)
+                        .selectableGroup()
                         .padding(3.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     listOf(
@@ -564,97 +492,98 @@ private fun HeroSalesCard(
                         TimeHorizon.WEEK to "Week",
                         TimeHorizon.THIRTY_DAYS to "30D",
                         TimeHorizon.MTD to "MTD"
-                    ).forEach { (h, label) ->
-                        val isSelected = selectedHorizon == h
+                    ).forEach { (horizon, label) ->
+                        val isSelected = selectedHorizon == horizon
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(ShapeSM)
-                                .background(if (isSelected) Color.White else Color.Transparent)
-                                .clickable { onHorizonChange(h) }
-                                .padding(vertical = 6.dp),
+                                .heightIn(min = 48.dp)
+                                .clip(MaterialTheme.shapes.extraSmall)
+                                .background(
+                                    if (isSelected) MaterialTheme.colorScheme.surface else Color.Transparent
+                                )
+                                .selectable(
+                                    selected = isSelected,
+                                    role = SemanticsRole.Tab,
+                                    onClick = { onHorizonChange(horizon) }
+                                ),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = label,
-                                fontSize = 11.sp,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isSelected) BrandPrimary else Color.White.copy(alpha = 0.85f)
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                ),
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else alynColors.onHero
                             )
                         }
                     }
 
-                    // Calendar / Custom Date Icon
                     val isCustom = selectedHorizon == TimeHorizon.CUSTOM
                     Box(
                         modifier = Modifier
-                            .clip(ShapeSM)
-                            .background(if (isCustom) Color.White else Color.Transparent)
-                            .clickable { onPickDate() }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                            .size(48.dp)
+                            .clip(MaterialTheme.shapes.extraSmall)
+                            .background(
+                                if (isCustom) MaterialTheme.colorScheme.surface else Color.Transparent
+                            )
+                            .clickable(onClickLabel = "Select custom date range", onClick = onPickDate),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.CalendarMonth,
-                            contentDescription = "Custom Date",
-                            tint = if (isCustom) BrandPrimary else Color.White.copy(alpha = 0.85f),
-                            modifier = Modifier.size(14.dp)
+                            contentDescription = "Select custom date range",
+                            tint = if (isCustom) MaterialTheme.colorScheme.primary else alynColors.onHero,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
 
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(18.dp))
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
-                            .size(6.dp)
+                            .size(7.dp)
                             .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.6f))
+                            .background(alynColors.chartPeak)
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        rangeLabel,
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            color = Color.White.copy(alpha = 0.85f),
-                            letterSpacing = 0.8.sp,
-                            fontSize = 13.sp
-                        ),
+                        text = rangeLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = alynColors.onHeroMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
 
                 AnimatedCounterText(
                     value = totalSales,
                     format = { formatPeso(formatter, it) },
-                    style = MaterialTheme.typography.headlineMedium.copy(
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 36.sp,
-                        letterSpacing = (-1).sp
-                    ),
-                    color = Color.White
+                    style = MaterialTheme.typography.displaySmall,
+                    color = alynColors.onHero
                 )
 
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(16.dp))
 
                 Row(
-                    Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    HeroChip(
+                    HeroMetricChip(
                         modifier = Modifier.weight(1f),
                         icon = Icons.Default.Payments,
                         label = "Paid",
                         amount = paidAmount,
                         formatter = formatter
                     )
-                    HeroChip(
+                    HeroMetricChip(
                         modifier = Modifier.weight(1f),
                         icon = Icons.Default.CreditCard,
-                        label = "Unpaid",
+                        label = "Unpaid (Utang)",
                         amount = unpaidAmount,
                         formatter = formatter
                     )
@@ -665,44 +594,44 @@ private fun HeroSalesCard(
 }
 
 @Composable
-private fun HeroChip(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+private fun HeroMetricChip(
+    icon: ImageVector,
     label: String,
     amount: Double,
     formatter: NumberFormat,
     modifier: Modifier = Modifier
 ) {
+    val alynColors = AlynTheme.colors
     Surface(
-        color = Color.White.copy(alpha = 0.16f),
-        shape = ShapeSM,
+        color = alynColors.heroChipSurface,
+        shape = MaterialTheme.shapes.small,
         modifier = modifier
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
-                icon,
+                imageVector = icon,
                 contentDescription = null,
-                tint = Color.White.copy(alpha = 0.9f),
-                modifier = Modifier.size(16.dp)
+                tint = alynColors.onHero,
+                modifier = Modifier.size(18.dp)
             )
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(10.dp))
             Column {
                 Text(
-                    label,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        color = Color.White.copy(alpha = 0.75f),
-                        fontSize = 10.sp
-                    )
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = alynColors.onHeroMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    formatPeso(formatter, amount),
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        fontSize = 13.sp
-                    )
+                    text = formatPeso(formatter, amount),
+                    style = MaterialTheme.typography.titleSmall.tabularNumbers(),
+                    color = alynColors.onHero,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -710,39 +639,129 @@ private fun HeroChip(
 }
 
 @Composable
-private fun ModernStatTile(
-    modifier: Modifier = Modifier,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    gradientStart: Color,
-    gradientEnd: Color,
+private fun DashboardKpiGrid(
+    rangeStats: RangeSalesStats,
+    borrowStats: BorrowStats,
+    isAdmin: Boolean,
+    currencyFormatter: NumberFormat,
+    onOpenTransactions: () -> Unit,
+    onOpenExpenses: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val alynColors = AlynTheme.colors
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            DashboardKpiTile(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+                icon = Icons.AutoMirrored.Filled.ReceiptLong,
+                iconContainerColor = colors.surfaceContainer,
+                iconTint = colors.onSurface,
+                value = rangeStats.salesCount.toDouble(),
+                format = { it.toInt().toString() },
+                label = "Transactions",
+                subtitle = rangeStats.rangeLabel,
+                onClick = onOpenTransactions
+            )
+            DashboardKpiTile(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+                icon = Icons.Default.AccountBalanceWallet,
+                iconContainerColor = colors.surfaceContainer,
+                iconTint = colors.onSurface,
+                value = rangeStats.expenseTotal,
+                format = { formatPeso(currencyFormatter, it) },
+                label = "Expenses",
+                subtitle = rangeStats.rangeLabel,
+                onClick = onOpenExpenses
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            DashboardKpiTile(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+                icon = Icons.Default.People,
+                iconContainerColor = colors.surfaceContainer,
+                iconTint = colors.onSurface,
+                value = borrowStats.totalOutstanding,
+                format = { formatPeso(currencyFormatter, it) },
+                label = "Borrows",
+                subtitle = if (borrowStats.outstandingCount > 0) {
+                    "All open (${borrowStats.outstandingCount}) · oldest ${borrowStats.oldestDays}d"
+                } else {
+                    "All-time · none open"
+                },
+                onClick = if (isAdmin) onOpenExpenses else null
+            )
+            DashboardKpiTile(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+                icon = Icons.AutoMirrored.Filled.TrendingUp,
+                iconContainerColor = colors.surfaceContainer,
+                iconTint = colors.onSurface,
+                value = rangeStats.netAmount,
+                format = { formatPeso(currencyFormatter, it) },
+                label = "Net Income",
+                subtitle = "Sales minus expenses",
+                valueColor = if (rangeStats.netAmount >= 0) colors.onSurface else alynColors.unpaid,
+                onClick = onOpenTransactions
+            )
+        }
+    }
+}
+
+@Composable
+private fun DashboardKpiTile(
+    icon: ImageVector,
+    iconContainerColor: Color,
+    iconTint: Color,
     value: Double,
     format: (Double) -> String,
     label: String,
+    modifier: Modifier = Modifier,
     subtitle: String? = null,
-    labelColor: Color = TextMuted
+    labelColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    valueColor: Color = MaterialTheme.colorScheme.onSurface,
+    onClick: (() -> Unit)? = null
 ) {
+    val cardMod = if (onClick != null) modifier.pressScale(onClick = onClick) else modifier
+
     Card(
-        modifier = modifier
-            .shadow(elevation = 4.dp, shape = ShapeLG, clip = false)
-            .pressScale(onClick = {}),
-        colors = CardDefaults.cardColors(containerColor = SurfaceLight),
-        shape = ShapeLG,
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        modifier = cardMod,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = MaterialTheme.shapes.large,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(Brush.linearGradient(listOf(gradientStart, gradientEnd))),
-                contentAlignment = Alignment.Center
+            Surface(
+                modifier = Modifier.size(38.dp),
+                shape = CircleShape,
+                color = iconContainerColor
             ) {
-                Icon(
-                    icon,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(18.dp)
-                )
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
 
             Spacer(Modifier.height(12.dp))
@@ -750,31 +769,28 @@ private fun ModernStatTile(
             AnimatedCounterText(
                 value = value,
                 format = format,
-                style = MaterialTheme.typography.headlineMedium.copy(
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 26.sp,
-                    color = TextDark
-                )
+                style = MaterialTheme.typography.headlineSmall,
+                color = valueColor
             )
 
             Spacer(Modifier.height(2.dp))
 
             Text(
-                label,
-                style = MaterialTheme.typography.bodySmall.copy(
-                    color = labelColor,
-                    fontSize = 12.sp
-                )
+                text = label,
+                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                color = labelColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
 
             if (subtitle != null) {
+                Spacer(Modifier.height(2.dp))
                 Text(
-                    subtitle,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        color = TextMuted,
-                        fontSize = 10.sp
-                    ),
-                    maxLines = 1
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -782,81 +798,160 @@ private fun ModernStatTile(
 }
 
 @Composable
-private fun SectionHeader(
-    title: String,
-    actionLabel: String? = null,
-    onAction: (() -> Unit)? = null
+private fun UnpaidCustomersBanner(
+    unpaidCustomers: List<String>,
+    onClick: () -> Unit
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp, 20.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(BrandPrimary)
-            )
-            Spacer(Modifier.width(10.dp))
-            Text(
-                title,
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontWeight = FontWeight.Bold,
-                    color = TextDark
-                )
-            )
-        }
-        if (actionLabel != null && onAction != null) {
-            TextButton(
-                onClick = onAction,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-            ) {
-                Text(
-                    actionLabel,
-                    fontSize = 13.sp,
-                    color = BrandPrimary,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-        }
-    }
-}
+    val alynColors = AlynTheme.colors
 
-@Composable
-private fun ProductSnapshotCard(product: Product) {
     Card(
         modifier = Modifier
-            .width(160.dp)
-            .pressScale(onClick = {}),
-        colors = CardDefaults.cardColors(containerColor = SurfaceLight),
-        shape = ShapeSM,
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            .fillMaxWidth()
+            .pressScale(onClick = onClick),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = MaterialTheme.shapes.large,
+        border = BorderStroke(1.dp, alynColors.unpaid.copy(alpha = 0.25f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                modifier = Modifier.size(42.dp),
+                shape = CircleShape,
+                color = alynColors.unpaidContainer
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.PersonOff,
+                        contentDescription = null,
+                        tint = alynColors.unpaid,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "${unpaidCustomers.size} customer${if (unpaidCustomers.size != 1) "s" else ""} with unpaid balances",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = unpaidCustomers.take(4).joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Icon(
+                imageVector = Icons.Default.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun DashboardProductsSection(
+    products: List<Product>,
+    defaultLowStockThreshold: Double,
+    isAdmin: Boolean,
+    onProductClick: () -> Unit,
+    onViewAll: () -> Unit
+) {
+    val featuredProducts = remember(products) { products.take(20) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        AlynSectionHeader(
+            title = "Products",
+            badgeText = if (products.isNotEmpty()) "${products.size}" else null,
+            actionLabel = if (isAdmin) "View all" else null,
+            onAction = if (isAdmin) onViewAll else null
+        )
+
+        if (featuredProducts.isEmpty()) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.medium,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Text(
+                    text = "No products in catalog yet.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(16.dp)
+                )
+            }
+        } else {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(
+                    items = featuredProducts,
+                    key = { it.id },
+                    contentType = { "product_snapshot_card" }
+                ) { product ->
+                    ProductSnapshotCard(
+                        product = product,
+                        defaultLowStockThreshold = defaultLowStockThreshold,
+                        onClick = onProductClick
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProductSnapshotCard(
+    product: Product,
+    defaultLowStockThreshold: Double,
+    onClick: () -> Unit
+) {
+    val alynColors = AlynTheme.colors
+    val threshold = product.lowStockThreshold ?: defaultLowStockThreshold
+    val supply = product.supplyCount
+
+    Card(
+        modifier = Modifier
+            .width(156.dp)
+            .pressScale(onClick = onClick),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Top
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(BrandPrimaryContainer),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (!product.imageUri.isNullOrBlank()) {
-                        AsyncImage(
-                            model = product.imageUri,
-                            contentDescription = product.name,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
+                AlynProductThumbnail(
+                    name = product.name,
+                    category = product.category,
+                    imageUri = product.imageUri,
+                    modifier = Modifier.size(46.dp),
+                    iconSize = 22.dp
+                )
+
+                if (supply != null) {
+                    val (label, fg, bg) = when {
+                        supply <= 0.0 -> Triple("Out", alynColors.unpaid, alynColors.unpaidContainer)
+                        supply <= threshold -> Triple("Low", alynColors.warningText, alynColors.warningContainer)
+                        else -> Triple(
+                            if (supply == supply.toLong().toDouble()) "${supply.toLong()}" else String.format(Locale.US, "%.1f", supply),
+                            MaterialTheme.colorScheme.onSurfaceVariant,
+                            MaterialTheme.colorScheme.surfaceContainer
                         )
-                    } else {
-                        Text(text = productEmoji(product.name, product.category), fontSize = 22.sp)
                     }
+                    StatusPill(text = label, color = fg, containerColor = bg, showDot = false, fontSize = 10.sp)
                 }
             }
 
@@ -864,794 +959,166 @@ private fun ProductSnapshotCard(product: Product) {
 
             Text(
                 text = product.name,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontWeight = FontWeight.Bold,
-                    color = TextDark
-                ),
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-
             Text(
                 text = product.category,
-                style = MaterialTheme.typography.bodySmall.copy(
-                    color = TextMuted,
-                    fontSize = 11.sp
-                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-
         }
     }
 }
 
+private val PreviewDashboardProducts = listOf(
+    Product(id = 1, name = "Broiler Starter Crumble", category = "Feeds", supplyCount = 42.0),
+    Product(id = 2, name = "B12 Vit Capsules", category = "Capsule", supplyCount = 3.0),
+    Product(id = 3, name = "Crack Corn", category = "3kl", supplyCount = 0.0)
+)
+
+private val PreviewChartData = listOf(
+    ChartDataPoint("Mon", 3200.0, "2026-12-20"),
+    ChartDataPoint("Tue", 4850.0, "2026-12-21"),
+    ChartDataPoint("Wed", 2900.0, "2026-12-22"),
+    ChartDataPoint("Thu", 6120.0, "2026-12-23"),
+    ChartDataPoint("Fri", 5400.0, "2026-12-24"),
+    ChartDataPoint("Sat", 7890.0, "2026-12-25"),
+    ChartDataPoint("Sun", 4350.0, "2026-12-26")
+)
+
+@Preview(name = "Dashboard — Phone Light", showBackground = true, widthDp = 390, heightDp = 844)
 @Composable
-private fun ModernSalesChart(
-    chartData: List<ChartDataPoint>,
-    chartPeriod: String,
-    onPeriodChange: (String) -> Unit,
-    onViewAll: () -> Unit
-) {
-    val currencyFormatter = NumberFormat.getCurrencyInstance(Locale.forLanguageTag("en-PH"))
-    var selectedPointIndex by remember { mutableStateOf<Int?>(null) }
-
-    // ── Process data points ──────────────────────────────────────────
-    val dataPoints = remember(chartData, chartPeriod) {
-        when (chartPeriod) {
-            "1M" -> {
-                // Group daily data into weeks for readable labels
-                chartData.take(31).chunked(7).mapIndexed { index, week ->
-                    val startDay = index * 7 + 1
-                    val endDay = minOf(startDay + 6, 31)
-                    ChartDataPoint(
-                        label = "W${index + 1}",
-                        amount = week.sumOf { it.amount },
-                        dateString = week.firstOrNull()?.dateString ?: ""
-                    )
-                }
-            }
-            "1Y" -> chartData.take(12)
-            else -> chartData.take(7)
-        }
-    }
-
-    val maxAmount = dataPoints.maxOfOrNull { it.amount }?.coerceAtLeast(100.0) ?: 100.0
-    val niceMax = computeNiceCeiling(maxAmount)
-    val totalForPeriod = dataPoints.sumOf { it.amount }
-    val avgForPeriod = if (dataPoints.isNotEmpty()) totalForPeriod / dataPoints.size else 0.0
-
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(bottom = 16.dp)
-            .shadow(elevation = 6.dp, shape = ShapeXL, clip = false),
-        colors = CardDefaults.cardColors(containerColor = SurfaceLight),
-        shape = ShapeXL,
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-    ) {
-        Column(modifier = Modifier.padding(20.dp)) {
-            // ── Header ────────────────────────────────────────────────
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp, 20.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(BrandPrimary)
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        text = "Sales Overview",
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontWeight = FontWeight.Bold,
-                            color = TextDark
-                        )
-                    )
-                }
-                TextButton(
-                    onClick = onViewAll,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                ) {
-                    Text("View all", fontSize = 13.sp, color = BrandPrimary, fontWeight = FontWeight.SemiBold)
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
-
-            // ── Period filter chips ───────────────────────────────────
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                listOf(
-                    "DAY" to "Day",
-                    "7D" to "Week",
-                    "30D" to "30D",
-                    "MTD" to "MTD",
-                    "1Y" to "Year"
-                ).forEach { (periodKey, label) ->
-                    FilterChip(
-                        selected = chartPeriod == periodKey,
-                        onClick = {
-                            onPeriodChange(periodKey)
-                            selectedPointIndex = null
-                        },
-                        label = {
-                            Text(
-                                label,
-                                fontSize = 11.sp,
-                                fontWeight = if (chartPeriod == periodKey) FontWeight.Bold else FontWeight.Normal
-                            )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = BrandPrimary,
-                            selectedLabelColor = Color.White,
-                            containerColor = SurfaceContainer,
-                            labelColor = TextDark
-                        ),
-                        border = null,
-                        modifier = Modifier.height(30.dp)
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(14.dp))
-
-            // ── Summary stats row ─────────────────────────────────────
-            if (dataPoints.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(BrandPrimary.copy(alpha = 0.06f))
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = "Total",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                color = TextMuted,
-                                fontSize = 10.sp
-                            )
-                        )
-                        Text(
-                            text = formatPeso(currencyFormatter, totalForPeriod),
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontWeight = FontWeight.Bold,
-                                color = TextDark,
-                                fontSize = 14.sp
-                            )
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .width(1.dp)
-                            .height(32.dp)
-                            .background(BorderLight)
-                    )
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = "Average",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                color = TextMuted,
-                                fontSize = 10.sp
-                            )
-                        )
-                        Text(
-                            text = formatPeso(currencyFormatter, avgForPeriod),
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontWeight = FontWeight.Bold,
-                                color = TextDark,
-                                fontSize = 14.sp
-                            )
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .width(1.dp)
-                            .height(32.dp)
-                            .background(BorderLight)
-                    )
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = "Peak",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                color = TextMuted,
-                                fontSize = 10.sp
-                            )
-                        )
-                        Text(
-                            text = formatPeso(currencyFormatter, maxAmount),
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontWeight = FontWeight.Bold,
-                                color = BrandPrimary,
-                                fontSize = 14.sp
-                            )
-                        )
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(18.dp))
-
-            // ── Chart area ────────────────────────────────────────────
-            if (dataPoints.isEmpty()) {
-                Box(
-                    modifier = Modifier.fillMaxWidth().height(200.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            Icons.Default.ShowChart,
-                            contentDescription = null,
-                            tint = TextMuted.copy(alpha = 0.4f),
-                            modifier = Modifier.size(48.dp)
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            "No sales data for this period",
-                            color = TextMuted,
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                    }
-                }
-            } else {
-                val yAxisWidth = 52.dp
-                val chartHeight = 190.dp
-
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    // ── Y-axis labels ─────────────────────────────────
-                    Column(
-                        modifier = Modifier.width(yAxisWidth).height(chartHeight),
-                        verticalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        // 4 evenly-spaced labels from niceMax down to 0
-                        (0..3).reversed().forEach { i ->
-                            val value = niceMax * i / 3.0
-                            Text(
-                                text = compactCurrency(currencyFormatter, value),
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    color = TextMuted,
-                                    fontSize = 9.sp
-                                ),
-                                maxLines = 1
-                            )
-                        }
-                    }
-
-                    Spacer(Modifier.width(4.dp))
-
-                    // ── Canvas chart ──────────────────────────────────
-                    BoxWithConstraints(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(chartHeight)
-                    ) {
-                        val widthPx = with(LocalDensity.current) { maxWidth.toPx() }
-                        val heightPx = with(LocalDensity.current) { chartHeight.toPx() }
-
-                        Canvas(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .pointerInput(dataPoints) {
-                                    detectTapGestures { offset ->
-                                        val effectiveWidth = if (dataPoints.size > 1) widthPx else 1f
-                                        val dx = if (dataPoints.size > 1)
-                                            widthPx / (dataPoints.size - 1)
-                                        else 0f
-                                        val index = ((offset.x + dx / 2f) / dx)
-                                            .toInt()
-                                            .coerceIn(0, dataPoints.size - 1)
-                                        selectedPointIndex =
-                                            if (selectedPointIndex == index) null else index
-                                    }
-                                }
-                        ) {
-                            val dx = if (dataPoints.size > 1) widthPx / (dataPoints.size - 1) else widthPx
-
-                            // ── Horizontal grid lines ─────────────────
-                            val gridLines = 3
-                            for (i in 0..gridLines) {
-                                val y = heightPx - (i * (heightPx / gridLines))
-                                drawLine(
-                                    color = BorderLight.copy(alpha = 0.6f),
-                                    start = Offset(0f, y),
-                                    end = Offset(widthPx, y),
-                                    strokeWidth = 1.dp.toPx(),
-                                    pathEffect = PathEffect.dashPathEffect(
-                                        floatArrayOf(8f, 6f), 0f
-                                    )
-                                )
-                            }
-
-                            // ── Baseline (y = 0) ──────────────────────
-                            drawLine(
-                                color = BorderLight,
-                                start = Offset(0f, heightPx),
-                                end = Offset(widthPx, heightPx),
-                                strokeWidth = 1.5.dp.toPx()
-                            )
-
-                            // ── Build coordinates ─────────────────────
-                            val coordinates = dataPoints.mapIndexed { index, point ->
-                                val x = if (dataPoints.size > 1) index * dx else widthPx / 2f
-                                val y = heightPx - ((point.amount / niceMax).toFloat() * heightPx).coerceIn(0f, heightPx)
-                                Offset(x, y)
-                            }
-
-                            if (coordinates.size >= 2) {
-                                val strokePath = Path()
-                                val fillPath = Path()
-
-                                strokePath.moveTo(coordinates.first().x, coordinates.first().y)
-                                fillPath.moveTo(coordinates.first().x, heightPx)
-                                fillPath.lineTo(coordinates.first().x, coordinates.first().y)
-
-                                for (i in 0 until coordinates.size - 1) {
-                                    val p0 = coordinates[i]
-                                    val p1 = coordinates[i + 1]
-                                    val cp1 = Offset(p0.x + (p1.x - p0.x) / 2f, p0.y)
-                                    val cp2 = Offset(p0.x + (p1.x - p0.x) / 2f, p1.y)
-                                    strokePath.cubicTo(cp1.x, cp1.y, cp2.x, cp2.y, p1.x, p1.y)
-                                    fillPath.cubicTo(cp1.x, cp1.y, cp2.x, cp2.y, p1.x, p1.y)
-                                }
-
-                                fillPath.lineTo(coordinates.last().x, heightPx)
-                                fillPath.close()
-
-                                // ── Gradient fill under the curve ─────
-                                drawPath(
-                                    path = fillPath,
-                                    brush = Brush.verticalGradient(
-                                        colors = listOf(
-                                            BrandPrimary.copy(alpha = 0.25f),
-                                            BrandPrimary.copy(alpha = 0.02f)
-                                        ),
-                                        startY = 0f,
-                                        endY = heightPx
-                                    )
-                                )
-
-                                // ── Stroke line ───────────────────────
-                                drawPath(
-                                    path = strokePath,
-                                    color = BrandPrimary,
-                                    style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
-                                )
-
-                                // ── Dot markers for each point ────────
-                                coordinates.forEachIndexed { i, pt ->
-                                    val isSelected = selectedPointIndex == i
-                                    if (isSelected) {
-                                        drawCircle(Color.White, 7.dp.toPx(), pt)
-                                        drawCircle(BrandPrimary, 5.dp.toPx(), pt)
-                                        drawCircle(
-                                            BrandPrimary.copy(alpha = 0.18f),
-                                            14.dp.toPx(), pt
-                                        )
-                                    } else {
-                                        drawCircle(
-                                            BrandPrimary.copy(alpha = 0.35f),
-                                            3.dp.toPx(), pt
-                                        )
-                                    }
-                                }
-                            } else if (coordinates.size == 1) {
-                                // Single data point — show a centered dot
-                                val pt = coordinates.first()
-                                drawCircle(Color.White, 7.dp.toPx(), pt)
-                                drawCircle(BrandPrimary, 5.dp.toPx(), pt)
-                                drawCircle(BrandPrimary.copy(alpha = 0.18f), 14.dp.toPx(), pt)
-                            }
-                        }
-
-                        // ── Floating tooltip ──────────────────────────
-                        selectedPointIndex?.let { index ->
-                            val point = dataPoints[index]
-                            val density = LocalDensity.current
-                            val dx = if (dataPoints.size > 1)
-                                widthPx / (dataPoints.size - 1) else 0f
-                            val rawX = if (dataPoints.size > 1) index * dx else widthPx / 2f
-                            val rawY = heightPx * (1f - (point.amount / niceMax).toFloat())
-                                .coerceIn(0f, heightPx)
-
-                            val tooltipWidth = 72.dp
-                            val tooltipHeight = 26.dp
-                            val halfTooltipPx = with(density) { tooltipWidth.toPx() / 2f }
-
-                            // Bounds-aware horizontal positioning
-                            val tx = when {
-                                rawX - halfTooltipPx < 0f -> 0.dp
-                                rawX + halfTooltipPx > widthPx -> maxWidth - tooltipWidth
-                                else -> with(density) { (rawX / this.density).dp - tooltipWidth / 2 }
-                            }
-
-                            // Show tooltip above the point (or below if near top)
-                            val showAbove = rawY > with(density) { tooltipHeight.toPx() + 8.dp.toPx() }
-                            val ty = if (showAbove)
-                                with(density) { (rawY / this.density).dp - tooltipHeight - 4.dp }
-                            else
-                                with(density) { (rawY / this.density).dp + 8.dp }
-
-                            Surface(
-                                modifier = Modifier.offset(x = tx, y = ty),
-                                color = BrandPrimary,
-                                shape = RoundedCornerShape(6.dp),
-                                shadowElevation = 6.dp
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
-                                    Text(
-                                        text = formatPeso(currencyFormatter, point.amount),
-                                        color = Color.White,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Text(
-                                        text = point.label,
-                                        color = Color.White.copy(alpha = 0.75f),
-                                        fontSize = 9.sp
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(8.dp))
-
-                // ── X-axis labels ─────────────────────────────────────
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 56.dp), // align with chart (yAxisWidth + spacer)
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    dataPoints.forEachIndexed { index, point ->
-                        val showLabel = when {
-                            dataPoints.size <= 7 -> true          // always show for 7D
-                            dataPoints.size <= 12 -> true         // always show for 1Y
-                            else -> index % 2 == 0 || index == dataPoints.size - 1  // every other for larger sets
-                        }
-                        if (showLabel) {
-                            Text(
-                                text = point.label,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    color = if (selectedPointIndex == index) BrandPrimary else TextMuted,
-                                    fontWeight = if (selectedPointIndex == index) FontWeight.Bold else FontWeight.Normal,
-                                    fontSize = 11.sp
-                                ),
-                                maxLines = 1
-                            )
-                        } else {
-                            Spacer(Modifier.width(1.dp)) // placeholder for spacing
-                        }
-                    }
-                }
-            }
-        }
+private fun DashboardLightPreview() {
+    MyApplicationTheme(darkTheme = false, windowInfo = calculateWindowInfo(390)) {
+        DashboardScreenContent(
+            shopName = "Alyn's Poultry Supply",
+            staffName = "Alyn",
+            isAdmin = true,
+            defaultLowStockThreshold = 5.0,
+            rangeStats = RangeSalesStats(
+                horizon = TimeHorizon.DAY,
+                rangeLabel = "Today",
+                totalSales = 12450.0,
+                paidAmount = 10950.0,
+                unpaidAmount = 1500.0,
+                salesCount = 24,
+                expenseTotal = 400.0,
+                netAmount = 12050.0
+            ),
+            dashboardHorizon = TimeHorizon.DAY,
+            products = PreviewDashboardProducts,
+            borrowStats = BorrowStats(totalOutstanding = 2500.0, outstandingCount = 2, oldestDays = 11),
+            unpaidCustomers = listOf("Mang Juan", "Kuya Tony", "Aling Rosa"),
+            chartData = PreviewChartData,
+            chartPeriod = "7D",
+            isOnline = true,
+            pendingSyncCount = 0,
+            isOfflineSyncing = false,
+            isLoading = false,
+            errorMessage = null,
+            onRetryLoad = {},
+            onSyncNow = {},
+            onHorizonChange = {},
+            onPickDateRange = {},
+            onPeriodChange = {},
+            onOpenSettings = {},
+            onEnterPOS = {},
+            onNavigateHistory = {},
+            onNavigateExpenses = {},
+            onNavigateInventory = {}
+        )
     }
 }
 
-/**
- * Rounds a value up to a "nice" ceiling for chart y-axis scaling
- * (e.g. 1,234 → 1,500; 5,678 → 6,000; 920 → 1,000).
- */
-private fun computeNiceCeiling(value: Double): Double {
-    if (value <= 0) return 100.0
-    val magnitude = Math.pow(10.0, Math.floor(Math.log10(value)))
-    val normalized = value / magnitude
-    val nice = when {
-        normalized <= 1.0 -> 1.0
-        normalized <= 2.0 -> 2.0
-        normalized <= 2.5 -> 2.5
-        normalized <= 5.0 -> 5.0
-        else -> 10.0
+@Preview(name = "Dashboard — Phone Dark", showBackground = true, widthDp = 390, heightDp = 844)
+@Composable
+private fun DashboardDarkPreview() {
+    MyApplicationTheme(darkTheme = true, windowInfo = calculateWindowInfo(390)) {
+        DashboardScreenContent(
+            shopName = "Alyn's Poultry Supply",
+            staffName = "Luigi",
+            isAdmin = false,
+            defaultLowStockThreshold = 5.0,
+            rangeStats = RangeSalesStats(
+                horizon = TimeHorizon.WEEK,
+                rangeLabel = "Last 7 Days",
+                totalSales = 34710.0,
+                paidAmount = 31210.0,
+                unpaidAmount = 3500.0,
+                salesCount = 68,
+                expenseTotal = 1400.0,
+                netAmount = 33310.0
+            ),
+            dashboardHorizon = TimeHorizon.WEEK,
+            products = PreviewDashboardProducts,
+            borrowStats = BorrowStats(totalOutstanding = 1000.0, outstandingCount = 1, oldestDays = 4),
+            unpaidCustomers = listOf("Mang Juan"),
+            chartData = PreviewChartData,
+            chartPeriod = "7D",
+            isOnline = false,
+            pendingSyncCount = 2,
+            isOfflineSyncing = false,
+            isLoading = false,
+            errorMessage = "Couldn't reach Supabase.",
+            onRetryLoad = {},
+            onSyncNow = {},
+            onHorizonChange = {},
+            onPickDateRange = {},
+            onPeriodChange = {},
+            onOpenSettings = {},
+            onEnterPOS = {},
+            onNavigateHistory = {},
+            onNavigateInventory = {},
+            onNavigateExpenses = {}
+        )
     }
-    return nice * magnitude
 }
 
-/**
- * Compact currency formatter for y-axis labels — uses "₱1.2k" style
- * when values are large, and regular formatting otherwise.
- */
-private fun compactCurrency(formatter: NumberFormat, amount: Double): String {
-    return when {
-        amount >= 1_000_000 -> "₱${"%,.1f".format(amount / 1_000_000)}M"
-        amount >= 10_000 -> "₱${"%,.0f".format(amount / 1_000)}k"
-        amount >= 1_000 -> "₱${"%,.1f".format(amount / 1_000)}k"
-        else -> formatPeso(formatter, amount)
-    }
-}
-
+@Preview(name = "Dashboard — Tablet Two-Column", showBackground = true, widthDp = 960, heightDp = 640)
 @Composable
-private fun ModernSettingsDialog(
-    isAdmin: Boolean,
-    isSyncing: Boolean,
-    isResyncingSheets: Boolean,
-    isClearing: Boolean,
-    currentRole: Role?,
-    onDismiss: () -> Unit,
-    onSync: (callback: (Int) -> Unit) -> Unit,
-    onResyncToSheets: () -> Unit,
-    onManagePins: () -> Unit,
-    onClearData: () -> Unit,
-    onLogout: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = ShapeXL,
-        containerColor = SurfaceLight,
-        icon = {
-            Icon(
-                Icons.Default.Settings,
-                contentDescription = null,
-                tint = BrandPrimary,
-                modifier = Modifier.size(40.dp)
-            )
-        },
-        title = {
-            Text("Settings", fontWeight = FontWeight.Bold, color = TextDark)
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (isAdmin) {
-                    SettingsRow(
-                        icon = Icons.Default.Sync,
-                        iconTint = BrandPrimary,
-                        title = "Sync Data",
-                        subtitle = "Check connection & refresh",
-                        titleColor = TextDark
-                    ) {
-                        Button(
-                            onClick = { onSync { } },
-                            enabled = !isSyncing,
-                            colors = ButtonDefaults.buttonColors(containerColor = BrandPrimary),
-                            shape = ShapeXS,
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
-                        ) {
-                            Text(if (isSyncing) "Syncing…" else "Sync", fontSize = 12.sp)
-                        }
-                    }
-
-                    HorizontalDivider(color = BorderLight)
-
-                    SettingsRow(
-                        icon = Icons.Default.Cloud,
-                        iconTint = BrandPrimary,
-                        title = "Resync to Sheets",
-                        subtitle = "Re-send all transactions to Google Sheets",
-                        titleColor = TextDark
-                    ) {
-                        Button(
-                            onClick = onResyncToSheets,
-                            enabled = !isResyncingSheets,
-                            colors = ButtonDefaults.buttonColors(containerColor = BrandPrimary),
-                            shape = ShapeXS,
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
-                        ) {
-                            Text(if (isResyncingSheets) "Syncing…" else "Resync", fontSize = 12.sp)
-                        }
-                    }
-
-                    HorizontalDivider(color = BorderLight)
-
-                    SettingsRow(
-                        icon = Icons.Default.Password,
-                        iconTint = BrandPrimary,
-                        title = "Manage PINs",
-                        subtitle = "Change Admin & Cashier PINs",
-                        titleColor = TextDark
-                    ) {
-                        Button(
-                            onClick = onManagePins,
-                            colors = ButtonDefaults.buttonColors(containerColor = BrandPrimary),
-                            shape = ShapeXS,
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
-                        ) {
-                            Text("Edit", fontSize = 12.sp)
-                        }
-                    }
-
-                    HorizontalDivider(color = BorderLight)
-
-                    SettingsRow(
-                        icon = Icons.Default.DeleteForever,
-                        iconTint = ColorUnpaid,
-                        title = "Delete All Data",
-                        subtitle = "Permanently remove everything",
-                        titleColor = ColorUnpaid
-                    ) {
-                        Button(
-                            onClick = onClearData,
-                            colors = ButtonDefaults.buttonColors(containerColor = ColorUnpaid),
-                            shape = ShapeXS,
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
-                        ) {
-                            Text("Clear", fontSize = 12.sp)
-                        }
-                    }
-
-                    HorizontalDivider(color = BorderLight)
-                }
-
-                SettingsRow(
-                    icon = Icons.AutoMirrored.Filled.Logout,
-                    iconTint = TextMuted,
-                    title = "Logout",
-                    subtitle = if (currentRole == Role.CASHIER) "Sign out of Cashier session" else "Sign out of Admin session",
-                    titleColor = TextDark
-                ) {
-                    Button(
-                        onClick = onLogout,
-                        colors = ButtonDefaults.buttonColors(containerColor = SurfaceContainerHigh),
-                        shape = ShapeXS,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
-                    ) {
-                        Text("Logout", fontSize = 12.sp, color = TextDark)
-                    }
-                }
-            }
-        },
-        confirmButton = {},
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Close", color = TextMuted)
-            }
-        }
-    )
-}
-
-@Composable
-private fun ManagePinsDialog(
-    viewModel: POSViewModel,
-    onDismiss: () -> Unit
-) {
-    val authSettings by viewModel.authSettings.collectAsState()
-    var newAdminPin by remember(authSettings) { mutableStateOf(authSettings?.adminPin ?: "") }
-    var newCashierPin by remember(authSettings) { mutableStateOf(authSettings?.cashierPin ?: "") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = ShapeXL,
-        containerColor = SurfaceLight,
-        icon = {
-            Icon(Icons.Default.Password, null, tint = BrandPrimary, modifier = Modifier.size(40.dp))
-        },
-        title = {
-            Text("Manage PINs", fontWeight = FontWeight.Bold, color = TextDark)
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                OutlinedTextField(
-                    value = newAdminPin,
-                    onValueChange = { newAdminPin = it },
-                    label = { Text("Admin PIN") },
-                    singleLine = true,
-                    shape = ShapeXS,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = newCashierPin,
-                    onValueChange = { newCashierPin = it },
-                    label = { Text("Cashier PIN") },
-                    singleLine = true,
-                    shape = ShapeXS,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    viewModel.updatePins(newAdminPin.trim(), newCashierPin.trim())
-                    onDismiss()
-                },
-                enabled = newAdminPin.isNotBlank() && newCashierPin.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(containerColor = BrandPrimary),
-                shape = ShapeXS
-            ) {
-                Text("Save")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel", color = TextMuted)
-            }
-        }
-    )
-}
-
-@Composable
-private fun ClearDataDialog(
-    isClearing: Boolean,
-    onDismiss: () -> Unit,
-    onConfirm: (callback: (Int) -> Unit) -> Unit
-) {
-    var deleteConfirmText by remember { mutableStateOf("") }
-
-    AlertDialog(
-        onDismissRequest = { if (!isClearing) onDismiss() },
-        shape = ShapeXL,
-        containerColor = SurfaceLight,
-        icon = {
-            Icon(Icons.Default.Warning, null, tint = ColorUnpaid, modifier = Modifier.size(40.dp))
-        },
-        title = {
-            Text("Delete All Data?", fontWeight = FontWeight.Bold, color = TextDark)
-        },
-        text = {
-            Column {
-                Text(
-                    "This will permanently delete all products, transactions, categories, and counters from Firestore.",
-                    color = TextMuted,
-                    fontSize = 14.sp
-                )
-                Spacer(Modifier.height(16.dp))
-                OutlinedTextField(
-                    value = deleteConfirmText,
-                    onValueChange = { deleteConfirmText = it },
-                    placeholder = { Text("DELETE") },
-                    singleLine = true,
-                    enabled = !isClearing,
-                    shape = ShapeXS,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onConfirm { } },
-                enabled = !isClearing && deleteConfirmText.trim().equals("DELETE", ignoreCase = false),
-                colors = ButtonDefaults.buttonColors(containerColor = ColorUnpaid),
-                shape = ShapeXS
-            ) {
-                Text(if (isClearing) "Deleting…" else "Delete All")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !isClearing) {
-                Text("Cancel", color = TextMuted)
-            }
-        }
-    )
-}
-
-@Composable
-private fun SettingsRow(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    iconTint: Color,
-    title: String,
-    subtitle: String,
-    titleColor: Color,
-    trailing: @Composable () -> Unit
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier.size(30.dp).clip(CircleShape).background(iconTint.copy(alpha = 0.12f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(icon, null, tint = iconTint, modifier = Modifier.size(16.dp))
-            }
-            Spacer(Modifier.width(10.dp))
-            Column {
-                Text(title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold, color = titleColor))
-                Text(subtitle, style = MaterialTheme.typography.bodySmall.copy(color = TextMuted, fontSize = 11.sp))
-            }
-        }
-        trailing()
+private fun DashboardTabletPreview() {
+    MyApplicationTheme(darkTheme = false, windowInfo = calculateWindowInfo(960)) {
+        DashboardScreenContent(
+            shopName = "Alyn's Poultry Supply",
+            staffName = "Alyn",
+            isAdmin = true,
+            defaultLowStockThreshold = 5.0,
+            rangeStats = RangeSalesStats(
+                horizon = TimeHorizon.DAY,
+                rangeLabel = "Today",
+                totalSales = 18920.0,
+                paidAmount = 16920.0,
+                unpaidAmount = 2000.0,
+                salesCount = 31,
+                expenseTotal = 600.0,
+                netAmount = 18320.0
+            ),
+            dashboardHorizon = TimeHorizon.DAY,
+            products = PreviewDashboardProducts,
+            borrowStats = BorrowStats(totalOutstanding = 2500.0, outstandingCount = 2, oldestDays = 11),
+            unpaidCustomers = listOf("Mang Juan", "Kuya Tony"),
+            chartData = PreviewChartData,
+            chartPeriod = "7D",
+            isOnline = true,
+            pendingSyncCount = 0,
+            isOfflineSyncing = false,
+            isLoading = false,
+            errorMessage = null,
+            onRetryLoad = {},
+            onSyncNow = {},
+            onHorizonChange = {},
+            onPickDateRange = {},
+            onPeriodChange = {},
+            onOpenSettings = {},
+            onEnterPOS = {},
+            onNavigateHistory = {},
+            onNavigateExpenses = {},
+            onNavigateInventory = {}
+        )
     }
 }

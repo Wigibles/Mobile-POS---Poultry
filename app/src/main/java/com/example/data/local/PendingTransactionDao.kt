@@ -53,7 +53,7 @@ interface PendingTransactionDao {
     @Query("SELECT COUNT(*) FROM pending_transactions WHERE synced_at IS NULL")
     fun pendingCount(): Flow<Int>
 
-    // Live views of queued records, merged into the Firestore lists so offline entries are
+    // Live views of queued records, merged into the Supabase lists so offline entries are
     // visible right away instead of looking like they failed (and getting re-entered).
     @Query("SELECT * FROM pending_transactions WHERE synced_at IS NULL")
     fun observePendingTransactions(): Flow<List<PendingTransactionEntity>>
@@ -67,6 +67,9 @@ interface PendingTransactionDao {
 
     @Query("SELECT * FROM pending_cash_outs WHERE synced_at IS NULL")
     fun observePendingCashOuts(): Flow<List<PendingCashOutEntity>>
+
+    @Query("SELECT * FROM pending_borrows WHERE synced_at IS NULL")
+    fun observePendingBorrows(): Flow<List<PendingBorrowEntity>>
 
     @Query("SELECT * FROM pending_operational_expenses WHERE synced_at IS NULL")
     fun observePendingOperationalExpenses(): Flow<List<PendingOperationalExpenseEntity>>
@@ -177,4 +180,15 @@ interface PendingTransactionDao {
 
     @Query("DELETE FROM pending_sheet_entries")
     suspend fun deleteAllPendingSheetEntries()
+
+    // ── Offline read cache (see CachedCollectionEntity) ──
+
+    @Query("SELECT * FROM cached_collections WHERE cache_key = :key")
+    suspend fun getCachedCollection(key: String): CachedCollectionEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun putCachedCollection(entry: CachedCollectionEntity)
+
+    @Query("DELETE FROM cached_collections")
+    suspend fun clearCachedCollections()
 }

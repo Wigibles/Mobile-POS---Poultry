@@ -1,14 +1,29 @@
 package com.example.viewmodel
 
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.data.*
 import com.example.data.roundToCentavos
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import java.io.File
+import java.io.IOException
 import java.util.*
 
+@Immutable
+sealed interface AppUpdateState {
+    data object Idle : AppUpdateState
+    data object Checking : AppUpdateState
+    data class Downloading(val progress: Float) : AppUpdateState
+    data class ReadyToInstall(val file: File) : AppUpdateState
+    data class NeedsPermission(val file: File) : AppUpdateState
+    data class Error(val message: String) : AppUpdateState
+}
+
+@Immutable
 data class CartItem(
     val product: Product,
     val variation: ProductVariation,
@@ -20,8 +35,7 @@ data class CartItem(
 }
 
 class POSViewModel(
-    private val repository: FirestorePOSRepository,
-    private val sessionManager: SessionManager
+    private val repository: SupabasePOSRepository
 ) : ViewModel() {
 
     // ── User-facing messages (errors + confirmations) surfaced to the UI as a snackbar/toast ──
@@ -30,23 +44,187 @@ class POSViewModel(
 
     private fun report(message: String) { _userMessages.tryEmit(message) }
 
+    /** Public snackbar notification channel used by UI screens instead of unstyled Toasts. */
+    fun notifyUser(message: String) { report(message) }
+
+    // ── Remote POS Settings & In-App APK Updates ──
+    // Declared above init {} so eager collectors cannot observe uninitialized fields on SignedIn.
+    val storeSettings: StateFlow<StoreSettings> = repository.storeSettings.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = StoreSettings()
+    )
+
+    private val _availableRelease = MutableStateFlow<AppRelease?>(null)
+    val availableRelease: StateFlow<AppRelease?> = _availableRelease.asStateFlow()
+
+    private val _showUpdateDialog = MutableStateFlow(false)
+    val showUpdateDialog: StateFlow<Boolean> = _showUpdateDialog.asStateFlow()
+
+    private val _updateState = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
+    val updateState: StateFlow<AppUpdateState> = _updateState.asStateFlow()
+
+    private var dismissedVersionCode: Int? = null
+
     init {
         // Forward repository read/sync errors so silent data loss becomes visible.
         viewModelScope.launch { repository.errors.collect { report(it) } }
+        // Clean up any leftover installer APKs from previous updates.
+        repository.appUpdateManager.cleanOldApks()
+        // Auto-check for updates on sign-in and whenever a new release row is published.
+        viewModelScope.launch {
+            var checkedForSession = false
+            repository.authManager.state.collect { state ->
+                if (state is AuthState.SignedIn) {
+                    if (!checkedForSession && repository.networkMonitor.isOnline.value) {
+                        checkedForSession = true
+                        checkForAppUpdate(manual = false)
+                    }
+                } else {
+                    checkedForSession = false
+                }
+            }
+        }
+        viewModelScope.launch {
+            repository.latestReleaseChanges.collect {
+                if (repository.authManager.state.value is AuthState.SignedIn && repository.networkMonitor.isOnline.value) {
+                    checkForAppUpdate(manual = false)
+                }
+            }
+        }
+    }
+
+    fun checkForAppUpdate(manual: Boolean = false) {
+        if (_updateState.value is AppUpdateState.Downloading) return
+        viewModelScope.launch {
+            if (manual) {
+                _updateState.value = AppUpdateState.Checking
+            }
+            val latest = repository.fetchLatestAppRelease()
+            if (latest != null && latest.versionCode > BuildConfig.VERSION_CODE) {
+                _availableRelease.value = latest
+                val isMandatory = latest.isMandatory || BuildConfig.VERSION_CODE < latest.minSupportedVersionCode
+                if (manual || isMandatory || dismissedVersionCode != latest.versionCode) {
+                    _updateState.value = AppUpdateState.Idle
+                    _showUpdateDialog.value = true
+                }
+            } else {
+                _updateState.value = AppUpdateState.Idle
+                if (manual) {
+                    report("You're on the latest version (v${BuildConfig.VERSION_NAME}, build ${BuildConfig.VERSION_CODE}).")
+                }
+            }
+        }
+    }
+
+    fun startAppUpdate() {
+        val release = _availableRelease.value ?: return
+        if (_updateState.value is AppUpdateState.Downloading) return
+        if (pendingSyncCount.value > 0) {
+            report("Please sync your pending records before updating.")
+            return
+        }
+        viewModelScope.launch {
+            _updateState.value = AppUpdateState.Downloading(0f)
+            try {
+                val signedUrl = repository.createSignedReleaseUrl(release.storagePath)
+                val apkFile = repository.appUpdateManager.downloadAndVerify(signedUrl, release) { progress ->
+                    _updateState.value = AppUpdateState.Downloading(progress)
+                }
+                if (repository.appUpdateManager.canRequestPackageInstalls()) {
+                    _updateState.value = AppUpdateState.ReadyToInstall(apkFile)
+                    repository.appUpdateManager.launchInstaller(apkFile)
+                } else {
+                    _updateState.value = AppUpdateState.NeedsPermission(apkFile)
+                }
+            } catch (e: Exception) {
+                _updateState.value = AppUpdateState.Error(
+                    e.message ?: "Failed to download update. Please try again."
+                )
+            }
+        }
+    }
+
+    fun installDownloadedApk() {
+        val file = when (val st = _updateState.value) {
+            is AppUpdateState.ReadyToInstall -> st.file
+            is AppUpdateState.NeedsPermission -> st.file
+            else -> return
+        }
+        if (pendingSyncCount.value > 0) {
+            report("Please sync your pending records before installing.")
+            return
+        }
+        if (!repository.appUpdateManager.canRequestPackageInstalls()) {
+            _updateState.value = AppUpdateState.NeedsPermission(file)
+            openInstallPermissionSettings()
+            return
+        }
+        try {
+            _updateState.value = AppUpdateState.ReadyToInstall(file)
+            repository.appUpdateManager.launchInstaller(file)
+        } catch (e: Exception) {
+            _updateState.value = AppUpdateState.Error(
+                e.message ?: "Could not open installer."
+            )
+        }
+    }
+
+    fun openInstallPermissionSettings() {
+        try {
+            repository.appUpdateManager.createInstallPermissionIntent()
+        } catch (_: Exception) {
+            report("Open Android Settings → Apps → Special app access → Install unknown apps.")
+        }
+    }
+
+    fun getInstallPermissionIntent() = repository.appUpdateManager.createInstallPermissionIntent()
+
+    fun dismissUpdateDialog() {
+        val release = _availableRelease.value
+        val isMandatory = release != null && (release.isMandatory || BuildConfig.VERSION_CODE < release.minSupportedVersionCode)
+        if (!isMandatory && _updateState.value !is AppUpdateState.Downloading) {
+            dismissedVersionCode = release?.versionCode
+            _showUpdateDialog.value = false
+        }
     }
 
     // ── Offline / sync state exposed to the UI ──
     val isOnline: StateFlow<Boolean> = repository.networkMonitor.isOnline
     val pendingSyncCount: StateFlow<Int> = repository.pendingSyncCount
     val isOfflineSyncing: StateFlow<Boolean> = repository.isOfflineSyncing
+    val lastDataError: StateFlow<String?> = repository.lastDataError
+
+    val isCatalogLoading: StateFlow<Boolean> = combine(
+        repository.loadedTables,
+        repository.lastDataError
+    ) { tables, error ->
+        "products" !in tables && error == null
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    val isTransactionsLoading: StateFlow<Boolean> = combine(
+        repository.loadedTables,
+        repository.lastDataError
+    ) { tables, error ->
+        "transactions" !in tables && error == null
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    val isCashLogLoading: StateFlow<Boolean> = combine(
+        repository.loadedTables,
+        repository.lastDataError
+    ) { tables, error ->
+        "cash_outs" !in tables && error == null
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    fun retryLoadData() = repository.retryRefresh()
+
+    fun clearDataError() = repository.clearDataError()
 
     /** Manually trigger a sync of all pending offline records (sales, cash-outs, borrows). */
     fun syncNow() {
         viewModelScope.launch {
             try {
-                val count = repository.syncPendingTransactions()
-                val sheetCount = repository.sheetSyncManager.syncPendingSheetEntries()
-                val total = count + sheetCount
+                val total = repository.syncAllNow()
                 if (total > 0) report("$total pending record(s) synced to cloud.")
             } catch (e: Exception) {
                 report("Sync failed: ${e.message ?: ""}".trim())
@@ -54,7 +232,7 @@ class POSViewModel(
         }
     }
 
-    /** Re-send ALL Firestore transactions to Google Sheets (recovery). */
+    /** Re-send ALL Supabase transactions to Google Sheets (recovery). */
     fun resyncToSheets() {
         if (_isResyncingSheets.value) return // guard: prevent double-tap
         _isResyncingSheets.value = true
@@ -81,6 +259,9 @@ class POSViewModel(
     private val _isSavingProduct = MutableStateFlow(false)
     val isSavingProduct: StateFlow<Boolean> = _isSavingProduct.asStateFlow()
 
+    private val _isBulkUpdatingStock = MutableStateFlow(false)
+    val isBulkUpdatingStock: StateFlow<Boolean> = _isBulkUpdatingStock.asStateFlow()
+
     private val _isSavingCashOut = MutableStateFlow(false)
     val isSavingCashOut: StateFlow<Boolean> = _isSavingCashOut.asStateFlow()
 
@@ -97,9 +278,31 @@ class POSViewModel(
         initialValue = emptyList()
     )
 
+    /** POS-visible products only (hidden items remain in Admin Inventory). */
+    val posProducts = repository.products.map { list ->
+        list.filter { it.isActive }
+            .sortedWith(compareBy<Product> { it.sortOrder }.thenBy { it.name.lowercase(Locale.ROOT) }.thenBy { it.id })
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
     val categories = combine(repository.categories, repository.products) { cats, prods ->
         val usedCategoryNames = prods.map { it.category }.distinct()
-        cats.filter { it.name in usedCategoryNames }.sortedBy { it.name }
+        cats.filter { it.name in usedCategoryNames }
+            .sortedWith(compareBy<Category> { it.sortOrder }.thenBy { it.name.lowercase(Locale.ROOT) })
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    /** POS-visible categories only, sorted by web-configured sort_order. */
+    val posCategories = combine(repository.categories, posProducts) { cats, prods ->
+        val usedCategoryNames = prods.map { it.category }.distinct()
+        cats.filter { it.isActive && it.name in usedCategoryNames }
+            .sortedWith(compareBy<Category> { it.sortOrder }.thenBy { it.name.lowercase(Locale.ROOT) })
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
@@ -142,55 +345,40 @@ class POSViewModel(
         initialValue = emptyList()
     )
 
-    // ── Auth / Session ──
-    val authSettings: StateFlow<AuthSettings?> = repository.authSettings.stateIn(
+    // ── Auth / Session (Supabase Auth email + password; role comes from public.profiles) ──
+    val authState: StateFlow<AuthState> = repository.authManager.state
+
+    val currentRole: StateFlow<Role?> = authState.map { (it as? AuthState.SignedIn)?.role }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = null
     )
 
-    val currentRole: StateFlow<Role?> = sessionManager.sessionFlow.map { it.first }.stateIn(
+    val currentCashierName: StateFlow<String?> = authState.map { (it as? AuthState.SignedIn)?.displayName }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = null
     )
 
-    // Null until the saved session has been read from disk, so the app can wait instead of
-    // flashing the login screen at someone who is already logged in. Holds (role, cashierName).
-    val session: StateFlow<Pair<Role?, String?>?> = sessionManager.sessionFlow.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.Eagerly,
-        initialValue = null
-    )
-
-    val currentCashierName: StateFlow<String?> = sessionManager.sessionFlow.map { it.second }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
-        initialValue = null
-    )
-
-    fun login(role: Role, pin: String, cashierName: String?, onResult: (Boolean) -> Unit) {
-        val settings = authSettings.value
-        if (settings == null) {
-            report("Still loading — try again in a moment.")
-            onResult(false)
-            return
-        }
-        val expectedPin = if (role == Role.ADMIN) settings.adminPin else settings.cashierPin
-        if (pin != expectedPin) {
-            onResult(false)
-            return
-        }
+    /**
+     * Signs in with the account created in Supabase Auth. The role is decided by the
+     * server-side profiles row and enforced there by RLS; the app does not choose it.
+     */
+    fun login(email: String, password: String, onResult: (Boolean, String?) -> Unit) {
         viewModelScope.launch {
-            sessionManager.saveSession(role, if (role == Role.CASHIER) cashierName else null)
-            navigateTo("HOME")
-            onResult(true)
+            try {
+                repository.authManager.signIn(email, password)
+                navigateTo("HOME")
+                onResult(true, null)
+            } catch (e: Exception) {
+                onResult(false, friendlyAuthError(e))
+            }
         }
     }
 
     fun logout() {
         viewModelScope.launch {
-            sessionManager.clearSession()
+            repository.authManager.signOut()
             // Clear transient UI state so it doesn't leak into whoever logs in next on this device.
             _cartItems.value = emptyList()
             _editingProduct.value = null
@@ -202,13 +390,33 @@ class POSViewModel(
         }
     }
 
-    fun updatePins(adminPin: String, cashierPin: String) {
+    /** Change the signed-in account's own password (min 8 chars; enforced by Supabase too). */
+    fun changePassword(newPassword: String, onResult: (Boolean, String?) -> Unit) {
         viewModelScope.launch {
             try {
-                repository.updatePins(adminPin, cashierPin)
+                repository.authManager.changePassword(newPassword)
+                onResult(true, null)
             } catch (e: Exception) {
-                report("Failed to update PINs. ${e.message ?: ""}".trim())
+                onResult(false, e.message ?: "Couldn't change password. Try again.")
             }
+        }
+    }
+
+    private fun friendlyAuthError(e: Exception): String {
+        val raw = e.message.orEmpty()
+        return when {
+            raw.contains("Invalid login credentials", ignoreCase = true) ->
+                "Incorrect email or password."
+            raw.contains("Email not confirmed", ignoreCase = true) ->
+                "Email not confirmed. Ask the owner to confirm the account in Supabase."
+            raw.contains("Invalid API key", ignoreCase = true) ->
+                "Supabase isn't configured correctly (invalid API key)."
+            e is IOException || raw.contains("timeout", ignoreCase = true) ||
+                raw.contains("unable to resolve host", ignoreCase = true) ||
+                raw.contains("Failed to connect", ignoreCase = true) ->
+                "Couldn't reach Supabase. Check your internet connection and try again."
+            raw.isBlank() -> "Sign-in failed. Try again."
+            else -> raw
         }
     }
 
@@ -317,24 +525,25 @@ class POSViewModel(
         _selectedProductForVariations.value = product
     }
 
-    // Cart Management
+    // Cart Management (atomic MutableStateFlow.update)
     fun addToCart(
         product: Product,
         variation: ProductVariation,
         quantity: Double,
         customPrice: Double? = null
     ) {
-        val currentList = _cartItems.value.toMutableList()
-        val index = currentList.indexOfFirst {
-            it.product.id == product.id && it.variation.id == variation.id && it.customPrice == customPrice
+        _cartItems.update { current ->
+            val index = current.indexOfFirst {
+                it.product.id == product.id && it.variation.id == variation.id && it.customPrice == customPrice
+            }
+            if (index != -1) {
+                current.toMutableList().apply {
+                    this[index] = this[index].copy(quantity = this[index].quantity + quantity)
+                }
+            } else {
+                current + CartItem(product, variation, quantity, customPrice)
+            }
         }
-        if (index != -1) {
-            val existing = currentList[index]
-            currentList[index] = existing.copy(quantity = existing.quantity + quantity)
-        } else {
-            currentList.add(CartItem(product, variation, quantity, customPrice))
-        }
-        _cartItems.value = currentList
     }
 
     fun updateCartItemQuantity(item: CartItem, newQuantity: Double) {
@@ -342,27 +551,23 @@ class POSViewModel(
             removeCartItem(item)
             return
         }
-        val currentList = _cartItems.value.toMutableList()
-        val index = currentList.indexOfFirst { it == item }
-        if (index != -1) {
-            currentList[index] = currentList[index].copy(quantity = newQuantity)
-            _cartItems.value = currentList
+        _cartItems.update { current ->
+            val index = current.indexOfFirst { it == item }
+            if (index == -1) current
+            else current.toMutableList().apply { this[index] = this[index].copy(quantity = newQuantity) }
         }
     }
 
     fun updateCartItemPrice(item: CartItem, newPrice: Double?) {
-        val currentList = _cartItems.value.toMutableList()
-        val index = currentList.indexOfFirst { it == item }
-        if (index != -1) {
-            currentList[index] = currentList[index].copy(customPrice = newPrice)
-            _cartItems.value = currentList
+        _cartItems.update { current ->
+            val index = current.indexOfFirst { it == item }
+            if (index == -1) current
+            else current.toMutableList().apply { this[index] = this[index].copy(customPrice = newPrice) }
         }
     }
 
     fun removeCartItem(item: CartItem) {
-        val currentList = _cartItems.value.toMutableList()
-        currentList.remove(item)
-        _cartItems.value = currentList
+        _cartItems.update { current -> current.filterNot { it == item } }
     }
 
     fun updateCartQuantity(product: Product, variation: ProductVariation, quantity: Double) {
@@ -370,22 +575,21 @@ class POSViewModel(
             removeFromCart(product, variation)
             return
         }
-        val currentList = _cartItems.value.toMutableList()
-        val index = currentList.indexOfFirst { it.product.id == product.id && it.variation.id == variation.id }
-        if (index != -1) {
-            currentList[index] = currentList[index].copy(quantity = quantity)
-            _cartItems.value = currentList
+        _cartItems.update { current ->
+            val index = current.indexOfFirst { it.product.id == product.id && it.variation.id == variation.id }
+            if (index == -1) current
+            else current.toMutableList().apply { this[index] = this[index].copy(quantity = quantity) }
         }
     }
 
     fun removeFromCart(product: Product, variation: ProductVariation) {
-        val currentList = _cartItems.value.toMutableList()
-        currentList.removeAll { it.product.id == product.id && it.variation.id == variation.id }
-        _cartItems.value = currentList
+        _cartItems.update { current ->
+            current.filterNot { it.product.id == product.id && it.variation.id == variation.id }
+        }
     }
 
     fun clearCart() {
-        _cartItems.value = emptyList()
+        _cartItems.update { emptyList() }
     }
 
     // Process payment and finalize transaction
@@ -423,7 +627,8 @@ class POSViewModel(
                     )
                 }
 
-                repository.processTransaction(record, transactionItems)
+                val enforceStock = storeSettings.value.stockEnforcementMode != "WARN"
+                repository.processTransaction(record, transactionItems, enforceStock = enforceStock)
                 clearCart()
                 onSuccess()
             } catch (e: Exception) {
@@ -435,11 +640,26 @@ class POSViewModel(
     }
 
     // Product Management
+    fun uploadProductImage(
+        jpegBytes: ByteArray,
+        onResult: (publicUrl: String?, errorMessage: String?) -> Unit
+    ) {
+        viewModelScope.launch {
+            try {
+                val url = repository.uploadProductImage(jpegBytes)
+                onResult(url, null)
+            } catch (e: Exception) {
+                onResult(null, e.message ?: "Upload failed")
+            }
+        }
+    }
+
     fun saveProduct(
         id: Int,
         name: String,
         category: String,
         supplyCount: Double? = null,
+        originalSupplyCount: Double? = null,
         imageUri: String? = null,
         variationsList: List<ProductVariation>,
         onSuccess: () -> Unit
@@ -458,7 +678,9 @@ class POSViewModel(
                 if (id == 0) {
                     repository.insertProduct(product, variationsList)
                 } else {
-                    repository.updateProduct(product, variationsList)
+                    // Pass the stock shown when the form opened so the database can apply
+                    // the delta instead of overwriting sales made while the form was open.
+                    repository.updateProduct(product, variationsList, originalSupplyCount)
                 }
                 onSuccess()
             } catch (e: Exception) {
@@ -475,6 +697,34 @@ class POSViewModel(
                 repository.deleteProduct(product)
             } catch (e: Exception) {
                 report("Failed to delete product. ${e.message ?: ""}".trim())
+            }
+        }
+    }
+
+    fun bulkUpdateProductStock(
+        productIds: List<Int>,
+        mode: BulkStockMode,
+        amount: Double? = null,
+        onSuccess: (updatedCount: Int) -> Unit
+    ) {
+        if (_isBulkUpdatingStock.value || productIds.isEmpty()) return
+        _isBulkUpdatingStock.value = true
+        viewModelScope.launch {
+            try {
+                val updated = repository.bulkUpdateProductStock(productIds, mode, amount)
+                onSuccess(updated)
+            } catch (e: Exception) {
+                val raw = e.message.orEmpty()
+                val msg = when {
+                    raw.contains("bulk_update_product_stock", ignoreCase = true) ->
+                        "Bulk stock database update is not installed yet. Run the latest Supabase SQL migration first."
+                    raw.contains("not_authorized", ignoreCase = true) ->
+                        "Only admins can bulk-update inventory stock."
+                    else -> "Failed to update stock. $raw".trim()
+                }
+                report(msg)
+            } finally {
+                _isBulkUpdatingStock.value = false
             }
         }
     }
@@ -699,7 +949,7 @@ class POSViewModel(
         }
     }
 
-    // ── Settings: Clear all Firestore data ──
+    // ── Settings: Clear all Supabase business data ──
     private val _isClearingData = MutableStateFlow(false)
     val isClearingData: StateFlow<Boolean> = _isClearingData.asStateFlow()
 
@@ -1186,6 +1436,8 @@ data class OperationalFilterCriteria(
     val endDate: String? = null
 )
 
+// Collection-holding lazy-feed models omit @Immutable so Strong Skipping uses O(1) ===
+// instead of recursive O(N) .equals() on every recomposition pass.
 data class OperationalDailySummary(
     val dateString: String,
     val displayDate: String,
@@ -1225,6 +1477,7 @@ data class OperationalReportSummary(
     val remainingToBreakEven: Double get() = if (netProfit < 0) kotlin.math.abs(netProfit).roundToCentavos() else 0.0
 }
 
+@Immutable
 data class OperationalCycleSummary(
     val expense: OperationalExpense,
     val periodStartTimestamp: Long,
@@ -1245,6 +1498,7 @@ data class OperationalCycleSummary(
     val profitMargin: Double get() = if (periodSalesTotal > 0) ((netGain / periodSalesTotal) * 100.0).roundToCentavos() else 0.0
 }
 
+@Immutable
 data class CapitalRecoveryOverview(
     val totalNetProfit: Double,          // sum of netBalance across ALL cycles (closed + active) — the headline number
     val isOverallProfitable: Boolean,    // totalNetProfit >= 0.0 — drives the headline color/status
@@ -1263,6 +1517,7 @@ private data class HistoryFilterCriteria(
     val customer: String? = null
 )
 
+@Immutable
 data class RangeSalesStats(
     val horizon: TimeHorizon = TimeHorizon.DAY,
     val rangeLabel: String = "Today",
@@ -1274,6 +1529,7 @@ data class RangeSalesStats(
     val netAmount: Double = 0.0
 )
 
+@Immutable
 data class RangeSalesSummary(
     val totalSales: Double = 0.0,
     val paidAmount: Double = 0.0,
@@ -1282,6 +1538,7 @@ data class RangeSalesSummary(
     val rangeLabel: String = ""
 )
 
+@Immutable
 data class DashboardStats(
     val totalSalesToday: Double = 0.0,
     val paidToday: Double = 0.0,
@@ -1290,12 +1547,14 @@ data class DashboardStats(
     val avgTicketSize: Double = 0.0
 )
 
+@Immutable
 data class ChartDataPoint(
     val label: String,
     val amount: Double,
     val dateString: String
 )
 
+@Immutable
 data class BorrowStats(
     val totalOutstanding: Double = 0.0,
     val outstandingCount: Int = 0,
@@ -1303,13 +1562,12 @@ data class BorrowStats(
 )
 
 class POSViewModelFactory(
-    private val repository: FirestorePOSRepository,
-    private val sessionManager: SessionManager
+    private val repository: SupabasePOSRepository
 ) : ViewModelProvider.Factory {
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         if (modelClass.isAssignableFrom(POSViewModel::class.java)) {
             @Suppress("UNCHECKED_CAST")
-            return POSViewModel(repository, sessionManager) as T
+            return POSViewModel(repository) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class")
     }

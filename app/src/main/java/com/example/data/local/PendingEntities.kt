@@ -9,7 +9,7 @@ import androidx.room.PrimaryKey
 /**
  * A transaction that was logged while the device was offline.
  *
- * When the device regains connectivity these are flushed to Firestore in FIFO order,
+ * When the device regains connectivity these are flushed to Supabase in FIFO order,
  * assigned real server-side IDs, and then removed from this table. Until that happens
  * the stock they consume is tracked via [PendingTransactionItemEntity] so the UI can
  * show an "effective" stock level that accounts for what's already been reserved.
@@ -155,7 +155,7 @@ data class PendingSheetEntry(
     val localId: Long = 0,
 
     @ColumnInfo(name = "transaction_id")
-    val transactionId: Int, // Firestore transaction ID (or negative local ID)
+    val transactionId: Int, // Supabase transaction ID (or negative local ID)
 
     @ColumnInfo(name = "payload_json")
     val payloadJson: String, // JSON string to POST to Google Apps Script
@@ -191,3 +191,23 @@ data class PendingOperationalExpenseEntity(
     val syncedAt: Long? = null
 )
 
+/**
+ * Last successfully fetched list for a Supabase-backed screen flow, stored as JSON.
+ *
+ * Supabase (PostgREST) has no equivalent of Firestore's built-in offline document cache.
+ * These rows are what keep the POS grid, inventory, dashboard and history usable when
+ * the device is offline; the pending_* tables above still hold unsynced writes.
+ * [cacheKey] is a small constant like "products" or "transactions" (see SupabasePOSRepository).
+ */
+@Entity(tableName = "cached_collections")
+data class CachedCollectionEntity(
+    @PrimaryKey
+    @ColumnInfo(name = "cache_key")
+    val cacheKey: String,
+
+    @ColumnInfo(name = "payload")
+    val payload: String,
+
+    @ColumnInfo(name = "updated_at")
+    val updatedAt: Long = System.currentTimeMillis()
+)

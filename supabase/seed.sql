@@ -1,0 +1,4 @@
+-- Local development seed (run by `supabase db reset`).
+-- There is intentionally no seed data: staff accounts are created through
+-- Supabase Auth, not SQL. See supabase/snippets/promote_admin.sql for the
+-- one-time owner-account setup and SUPABASE_SETUP.md for the full walkthrough.

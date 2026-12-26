@@ -20,3 +20,7 @@ debug.keystore
 # Firebase — contains project keys; keep out of version control
 google-services.json
 app/google-services.json
+
+# Firestore export contains customer names/debts — never commit it
+migration/firestore-export.json
+migration/*.export.json
