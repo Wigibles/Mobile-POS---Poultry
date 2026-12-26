@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
 import com.example.data.*
 import com.example.data.roundToCentavos
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.io.File
@@ -282,17 +283,17 @@ class POSViewModel(
     val posProducts = repository.products.map { list ->
         list.filter { it.isActive }
             .sortedWith(compareBy<Product> { it.sortOrder }.thenBy { it.name.lowercase(Locale.ROOT) }.thenBy { it.id })
-    }.stateIn(
+    }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = emptyList()
     )
 
     val categories = combine(repository.categories, repository.products) { cats, prods ->
-        val usedCategoryNames = prods.map { it.category }.distinct()
+        val usedCategoryNames = prods.mapTo(HashSet(prods.size)) { it.category }
         cats.filter { it.name in usedCategoryNames }
             .sortedWith(compareBy<Category> { it.sortOrder }.thenBy { it.name.lowercase(Locale.ROOT) })
-    }.stateIn(
+    }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = emptyList()
@@ -300,10 +301,10 @@ class POSViewModel(
 
     /** POS-visible categories only, sorted by web-configured sort_order. */
     val posCategories = combine(repository.categories, posProducts) { cats, prods ->
-        val usedCategoryNames = prods.map { it.category }.distinct()
+        val usedCategoryNames = prods.mapTo(HashSet(prods.size)) { it.category }
         cats.filter { it.isActive && it.name in usedCategoryNames }
             .sortedWith(compareBy<Category> { it.sortOrder }.thenBy { it.name.lowercase(Locale.ROOT) })
-    }.stateIn(
+    }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = emptyList()
@@ -364,10 +365,10 @@ class POSViewModel(
      * Signs in with the account created in Supabase Auth. The role is decided by the
      * server-side profiles row and enforced there by RLS; the app does not choose it.
      */
-    fun login(email: String, password: String, onResult: (Boolean, String?) -> Unit) {
+    fun login(identifier: String, password: String, onResult: (Boolean, String?) -> Unit) {
         viewModelScope.launch {
             try {
-                repository.authManager.signIn(email, password)
+                repository.authManager.signIn(identifier, password)
                 navigateTo("HOME")
                 onResult(true, null)
             } catch (e: Exception) {
@@ -406,7 +407,9 @@ class POSViewModel(
         val raw = e.message.orEmpty()
         return when {
             raw.contains("Invalid login credentials", ignoreCase = true) ->
-                "Incorrect email or password."
+                "Incorrect username/email or password."
+            raw.contains("User is banned", ignoreCase = true) ->
+                "This account has been disabled by the store owner."
             raw.contains("Email not confirmed", ignoreCase = true) ->
                 "Email not confirmed. Ask the owner to confirm the account in Supabase."
             raw.contains("Invalid API key", ignoreCase = true) ->
@@ -1025,16 +1028,22 @@ class POSViewModel(
     // Dashboard Calculations & State Selectors (Dynamic)
     val dashboardStats = transactions.map { txList ->
         val sdf = shopDateFormat("yyyy-MM-dd")
-        val todayStr = sdf.format(Date())
+        val reusableDate = Date()
+        val todayStr = sdf.format(reusableDate)
 
-        val todayTxs = txList.filter {
-            sdf.format(Date(it.timestamp)) == todayStr && it.status != "VOIDED"
+        var totalSalesToday = 0.0
+        var paidToday = 0.0
+        var unpaidToday = 0.0
+        var salesCount = 0
+        for (tx in txList) {
+            if (tx.status == "VOIDED") continue
+            reusableDate.time = tx.timestamp
+            if (sdf.format(reusableDate) != todayStr) continue
+            totalSalesToday += tx.totalAmount
+            if (tx.status == "PAID") paidToday += tx.totalAmount
+            else if (tx.status == "UNPAID") unpaidToday += tx.totalAmount
+            salesCount++
         }
-
-        val totalSalesToday = todayTxs.sumOf { it.totalAmount }
-        val paidToday = todayTxs.filter { it.status == "PAID" }.sumOf { it.totalAmount }
-        val unpaidToday = todayTxs.filter { it.status == "UNPAID" }.sumOf { it.totalAmount }
-        val salesCount = todayTxs.size
         val avgTicketSize = if (salesCount > 0) totalSalesToday / salesCount else 0.0
 
         DashboardStats(
@@ -1044,7 +1053,7 @@ class POSViewModel(
             salesCount = salesCount,
             avgTicketSize = avgTicketSize
         )
-    }.stateIn(
+    }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = DashboardStats()
@@ -1059,17 +1068,29 @@ class POSViewModel(
         _customDashboardEndDate
     ) { txList, expenseList, horizon, startDate, endDate ->
         val boundary = getTimeHorizonBoundary(horizon, startDate, endDate)
-        val validTxs = txList.filter {
-            it.status != "VOIDED" && (horizon == TimeHorizon.ALL || it.timestamp in boundary.startTimestamp..boundary.endTimestamp)
-        }
-        val totalSales = validTxs.sumOf { it.totalAmount }
-        val paid = validTxs.filter { it.status == "PAID" }.sumOf { it.totalAmount }
-        val unpaid = validTxs.filter { it.status == "UNPAID" }.sumOf { it.totalAmount }
-        val count = validTxs.size
+        val isAll = horizon == TimeHorizon.ALL
+        val start = boundary.startTimestamp
+        val end = boundary.endTimestamp
 
-        val expenses = expenseList.filter {
-            horizon == TimeHorizon.ALL || it.timestamp in boundary.startTimestamp..boundary.endTimestamp
-        }.sumOf { it.amount }
+        var totalSales = 0.0
+        var paid = 0.0
+        var unpaid = 0.0
+        var count = 0
+        for (tx in txList) {
+            if (tx.status == "VOIDED") continue
+            if (!isAll && tx.timestamp !in start..end) continue
+            totalSales += tx.totalAmount
+            if (tx.status == "PAID") paid += tx.totalAmount
+            else if (tx.status == "UNPAID") unpaid += tx.totalAmount
+            count++
+        }
+
+        var expenses = 0.0
+        for (entry in expenseList) {
+            if (isAll || entry.timestamp in start..end) {
+                expenses += entry.amount
+            }
+        }
 
         RangeSalesStats(
             horizon = horizon,
@@ -1081,7 +1102,7 @@ class POSViewModel(
             expenseTotal = expenses,
             netAmount = totalSales - expenses
         )
-    }.stateIn(
+    }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = RangeSalesStats()
@@ -1090,9 +1111,17 @@ class POSViewModel(
     // Today's total employee expenses
     val todayExpenseTotal = cashOutEntries.map { entries ->
         val sdf = shopDateFormat("yyyy-MM-dd")
-        val todayStr = sdf.format(Date())
-        entries.filter { sdf.format(Date(it.timestamp)) == todayStr }.sumOf { it.amount }
-    }.stateIn(
+        val reusableDate = Date()
+        val todayStr = sdf.format(reusableDate)
+        var total = 0.0
+        for (entry in entries) {
+            reusableDate.time = entry.timestamp
+            if (sdf.format(reusableDate) == todayStr) {
+                total += entry.amount
+            }
+        }
+        total
+    }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = 0.0
@@ -1130,86 +1159,108 @@ class POSViewModel(
     }
 
     // Chart data — reacts to period filter for weekly / monthly / yearly views
+    // Aggregates transactions in a single pass on Dispatchers.Default to avoid O(buckets * N) formatting.
     val salesChartData = combine(transactions, _chartPeriod) { txList, period ->
         val sdf = shopDateFormat("yyyy-MM-dd")
         val cal = shopCalendar()
-        val items = mutableListOf<ChartDataPoint>()
+        val nowMs = System.currentTimeMillis()
+        val reusableDate = Date(nowMs)
+        val items = ArrayList<ChartDataPoint>(32)
 
         when (period) {
             "DAY", "1D" -> {
-                val todayStr = sdf.format(Date())
-                val todayTxs = txList.filter { sdf.format(Date(it.timestamp)) == todayStr && it.status != "VOIDED" }
+                val todayStr = sdf.format(reusableDate)
                 val hourFmt = shopDateFormat("h a")
-                val hourSlots = listOf(6, 8, 10, 12, 14, 16, 18, 20)
-                hourSlots.forEach { h ->
-                    cal.time = Date()
-                    cal.set(Calendar.HOUR_OF_DAY, h)
-                    val label = hourFmt.format(cal.time)
-                    // The first and last bars also absorb early-morning / late-night sales so the
-                    // chart always adds up to the day's total.
-                    val from = if (h == hourSlots.first()) 0 else h
-                    val until = if (h == hourSlots.last()) 24 else h + 2
-                    val slotTotal = todayTxs.filter {
-                        cal.time = Date(it.timestamp)
-                        val th = cal.get(Calendar.HOUR_OF_DAY)
-                        th in from until until
-                    }.sumOf { it.totalAmount }
-                    items.add(ChartDataPoint(label, slotTotal, todayStr))
+                val hourSlots = intArrayOf(6, 8, 10, 12, 14, 16, 18, 20)
+                val slotTotals = DoubleArray(hourSlots.size)
+                for (tx in txList) {
+                    if (tx.status == "VOIDED") continue
+                    reusableDate.time = tx.timestamp
+                    if (sdf.format(reusableDate) != todayStr) continue
+                    cal.timeInMillis = tx.timestamp
+                    val th = cal.get(Calendar.HOUR_OF_DAY)
+                    val slotIdx = when {
+                        th < 8 -> 0
+                        th >= 20 -> hourSlots.lastIndex
+                        else -> (th - 6) / 2
+                    }
+                    slotTotals[slotIdx] += tx.totalAmount
+                }
+                for (i in hourSlots.indices) {
+                    cal.timeInMillis = nowMs
+                    cal.set(Calendar.HOUR_OF_DAY, hourSlots[i])
+                    items.add(ChartDataPoint(hourFmt.format(cal.time), slotTotals[i], todayStr))
                 }
             }
             "7D" -> {
-                for (i in 0 until 7) {
-                    cal.time = Date()
+                val dayFmt = shopDateFormat("EEE")
+                val totalsByDay = HashMap<String, Double>()
+                for (tx in txList) {
+                    if (tx.status == "VOIDED") continue
+                    reusableDate.time = tx.timestamp
+                    val key = sdf.format(reusableDate)
+                    totalsByDay[key] = (totalsByDay[key] ?: 0.0) + tx.totalAmount
+                }
+                for (i in 6 downTo 0) {
+                    cal.timeInMillis = nowMs
                     cal.add(Calendar.DAY_OF_YEAR, -i)
                     val dateStr = sdf.format(cal.time)
-                    val label = shopDateFormat("EEE").format(cal.time)
-                    val total = txList.filter { sdf.format(Date(it.timestamp)) == dateStr && it.status != "VOIDED" }.sumOf { it.totalAmount }
-                    items.add(ChartDataPoint(label, total, dateStr))
+                    items.add(ChartDataPoint(dayFmt.format(cal.time), totalsByDay[dateStr] ?: 0.0, dateStr))
                 }
-                items.reverse()
             }
             "30D" -> {
-                for (i in 0 until 30) {
-                    cal.time = Date()
+                val dayNumFmt = shopDateFormat("d")
+                val totalsByDay = HashMap<String, Double>()
+                for (tx in txList) {
+                    if (tx.status == "VOIDED") continue
+                    reusableDate.time = tx.timestamp
+                    val key = sdf.format(reusableDate)
+                    totalsByDay[key] = (totalsByDay[key] ?: 0.0) + tx.totalAmount
+                }
+                for (i in 29 downTo 0) {
+                    cal.timeInMillis = nowMs
                     cal.add(Calendar.DAY_OF_YEAR, -i)
                     val dateStr = sdf.format(cal.time)
-                    val label = shopDateFormat("d").format(cal.time)
-                    val total = txList.filter { sdf.format(Date(it.timestamp)) == dateStr && it.status != "VOIDED" }.sumOf { it.totalAmount }
-                    items.add(ChartDataPoint(label, total, dateStr))
+                    items.add(ChartDataPoint(dayNumFmt.format(cal.time), totalsByDay[dateStr] ?: 0.0, dateStr))
                 }
-                items.reverse()
             }
             "MTD", "1M" -> {
-                cal.time = Date()
+                val totalsByDay = HashMap<String, Double>()
+                for (tx in txList) {
+                    if (tx.status == "VOIDED") continue
+                    reusableDate.time = tx.timestamp
+                    val key = sdf.format(reusableDate)
+                    totalsByDay[key] = (totalsByDay[key] ?: 0.0) + tx.totalAmount
+                }
+                cal.timeInMillis = nowMs
                 val currentDay = cal.get(Calendar.DAY_OF_MONTH)
                 for (d in 1..currentDay) {
-                    cal.time = Date()
+                    cal.timeInMillis = nowMs
                     cal.set(Calendar.DAY_OF_MONTH, d)
                     val dateStr = sdf.format(cal.time)
-                    val label = "$d"
-                    val total = txList.filter { sdf.format(Date(it.timestamp)) == dateStr && it.status != "VOIDED" }.sumOf { it.totalAmount }
-                    items.add(ChartDataPoint(label, total, dateStr))
+                    items.add(ChartDataPoint("$d", totalsByDay[dateStr] ?: 0.0, dateStr))
                 }
             }
             "1Y" -> {
-                val monthNames = listOf("Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec")
-                cal.time = Date()
+                val monthNames = arrayOf("Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec")
+                cal.timeInMillis = nowMs
                 val thisYear = cal.get(Calendar.YEAR)
+                val monthTotals = DoubleArray(12)
+                for (tx in txList) {
+                    if (tx.status == "VOIDED") continue
+                    cal.timeInMillis = tx.timestamp
+                    if (cal.get(Calendar.YEAR) == thisYear) {
+                        monthTotals[cal.get(Calendar.MONTH)] += tx.totalAmount
+                    }
+                }
                 for (m in 0..11) {
                     cal.set(thisYear, m, 1)
-                    val monthStart = sdf.format(cal.time)
-                    cal.set(Calendar.DAY_OF_MONTH, cal.getActualMaximum(Calendar.DAY_OF_MONTH))
-                    val monthEnd = sdf.format(cal.time)
-                    val total = txList.filter {
-                        val d = sdf.format(Date(it.timestamp))
-                        d >= monthStart && d <= monthEnd && it.status != "VOIDED"
-                    }.sumOf { it.totalAmount }
-                    items.add(ChartDataPoint(monthNames[m], total, monthStart))
+                    items.add(ChartDataPoint(monthNames[m], monthTotals[m], sdf.format(cal.time)))
                 }
             }
         }
         items
-    }.stateIn(
+    }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = emptyList()
@@ -1238,7 +1289,7 @@ class POSViewModel(
             val matchCustomer = criteria.customer == null || (tx.customerName != null && tx.customerName.contains(criteria.customer, ignoreCase = true))
             matchRange && matchStatus && matchCustomer
         }
-    }.stateIn(
+    }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = emptyList()
@@ -1249,16 +1300,26 @@ class POSViewModel(
         filteredTransactions,
         _historyFilterCriteria
     ) { txList, criteria ->
-        val validTxs = txList.filter { it.status != "VOIDED" }
+        var totalSales = 0.0
+        var paidAmount = 0.0
+        var unpaidAmount = 0.0
+        var count = 0
+        for (tx in txList) {
+            if (tx.status == "VOIDED") continue
+            totalSales += tx.totalAmount
+            if (tx.status == "PAID") paidAmount += tx.totalAmount
+            else if (tx.status == "UNPAID") unpaidAmount += tx.totalAmount
+            count++
+        }
         val boundary = getTimeHorizonBoundary(criteria.horizon, criteria.startDate, criteria.endDate)
         RangeSalesSummary(
-            totalSales = validTxs.sumOf { it.totalAmount },
-            paidAmount = validTxs.filter { it.status == "PAID" }.sumOf { it.totalAmount },
-            unpaidAmount = validTxs.filter { it.status == "UNPAID" }.sumOf { it.totalAmount },
-            count = validTxs.size,
+            totalSales = totalSales,
+            paidAmount = paidAmount,
+            unpaidAmount = unpaidAmount,
+            count = count,
             rangeLabel = boundary.displayLabel
         )
-    }.stateIn(
+    }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = RangeSalesSummary()
@@ -1266,9 +1327,16 @@ class POSViewModel(
 
     // Filtered cash-out log
     val filteredCashOutEntries = combine(cashOutEntries, _cashLogDateFilter) { entries, date ->
-        val sdf = shopDateFormat("yyyy-MM-dd")
-        entries.filter { date == null || sdf.format(Date(it.timestamp)) == date }
-    }.stateIn(
+        if (date == null) entries
+        else {
+            val sdf = shopDateFormat("yyyy-MM-dd")
+            val reusableDate = Date()
+            entries.filter {
+                reusableDate.time = it.timestamp
+                sdf.format(reusableDate) == date
+            }
+        }
+    }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = emptyList()
@@ -1276,11 +1344,14 @@ class POSViewModel(
 
     // Unique customer list for unpaid tracking
     val unpaidCustomers = transactions.map { txList ->
-        txList.filter { it.status == "UNPAID" && !it.customerName.isNullOrBlank() }
-            .mapNotNull { it.customerName }
-            .distinct()
-            .sorted()
-    }.stateIn(
+        val unique = HashSet<String>()
+        for (tx in txList) {
+            if (tx.status == "UNPAID" && !tx.customerName.isNullOrBlank()) {
+                unique.add(tx.customerName)
+            }
+        }
+        unique.sorted()
+    }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = emptyList()
@@ -1296,7 +1367,7 @@ class POSViewModel(
         cashOutEntries
     ) { opList, txList, cashList ->
         computeOperationalCyclesFifo(opList, txList, cashList)
-    }.stateIn(
+    }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = emptyList()
@@ -1306,21 +1377,30 @@ class POSViewModel(
     // Provides headline metrics across all capital-recovery cycles, distinguishing
     // the single ongoing cycle from closed historical cycles.
     val capitalRecoveryOverview: StateFlow<CapitalRecoveryOverview> = operationalCycles.map { cycles ->
-        val netProfit = cycles.sumOf { it.netBalance }.roundToCentavos()
-        val activeCycle = cycles.firstOrNull { it.isActive }
-        val closedCycles = cycles.filterNot { it.isActive }
-        val closedDeficits = closedCycles.filter { it.netBalance < 0.0 && !it.isQueued }
+        var netProfit = 0.0
+        var activeCycle: OperationalCycleSummary? = null
+        var closedDeficitCount = 0
+        var closedDeficitTotal = 0.0
+        for (cycle in cycles) {
+            netProfit += cycle.netBalance
+            if (cycle.isActive && activeCycle == null) activeCycle = cycle
+            else if (!cycle.isActive && cycle.netBalance < 0.0 && !cycle.isQueued) {
+                closedDeficitCount++
+                closedDeficitTotal += -cycle.netBalance
+            }
+        }
+        netProfit = netProfit.roundToCentavos()
 
         CapitalRecoveryOverview(
             totalNetProfit = netProfit,
             isOverallProfitable = netProfit >= 0.0,
             activeCycleOutstanding = activeCycle?.let { if (it.netBalance < 0.0) -it.netBalance else 0.0 }?.roundToCentavos() ?: 0.0,
             activeCycleRecoveryRate = activeCycle?.recoveryRate ?: 100.0,
-            historicalUnrecoveredCount = closedDeficits.size,
-            historicalUnrecoveredTotal = closedDeficits.sumOf { -it.netBalance }.roundToCentavos(),
+            historicalUnrecoveredCount = closedDeficitCount,
+            historicalUnrecoveredTotal = closedDeficitTotal.roundToCentavos(),
             totalCycles = cycles.size
         )
-    }.stateIn(
+    }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = CapitalRecoveryOverview(0.0, true, 0.0, 100.0, 0, 0.0, 0)
@@ -1348,35 +1428,67 @@ class POSViewModel(
         val end = boundary.endTimestamp
         val rangeLabel = boundary.displayLabel
 
-        val periodTxs = txList.filter { it.status != "VOIDED" && it.timestamp in start..end }
-        val periodOpExpenses = opList.filter { it.timestamp in start..end }
-        val periodCashOuts = cashList.filter { it.timestamp in start..end }
+        val sdfDateKey = shopDateFormat("yyyy-MM-dd")
+        val sdfDisplayDate = shopDateFormat("MMM d, yyyy")
+        val reusableDate = Date()
 
-        val totalSales = periodTxs.sumOf { it.totalAmount }.roundToCentavos()
-        val totalStoreExpenses = periodOpExpenses.sumOf { it.amount }.roundToCentavos()
-        val totalEmployeeExpenses = periodCashOuts.sumOf { it.amount }.roundToCentavos()
+        val txByDay = HashMap<String, MutableList<TransactionRecord>>()
+        val opByDay = HashMap<String, MutableList<OperationalExpense>>()
+        val cashByDay = HashMap<String, MutableList<CashOutEntry>>()
+        val periodOpExpenses = ArrayList<OperationalExpense>()
+        val activeDates = HashSet<String>()
+
+        var totalSales = 0.0
+        var totalOrders = 0
+        for (tx in txList) {
+            if (tx.status == "VOIDED" || tx.timestamp !in start..end) continue
+            totalSales += tx.totalAmount
+            totalOrders++
+            reusableDate.time = tx.timestamp
+            val key = sdfDateKey.format(reusableDate)
+            activeDates.add(key)
+            txByDay.getOrPut(key) { ArrayList() }.add(tx)
+        }
+
+        var totalStoreExpenses = 0.0
+        for (op in opList) {
+            if (op.timestamp !in start..end) continue
+            periodOpExpenses.add(op)
+            totalStoreExpenses += op.amount
+            reusableDate.time = op.timestamp
+            val key = sdfDateKey.format(reusableDate)
+            activeDates.add(key)
+            opByDay.getOrPut(key) { ArrayList() }.add(op)
+        }
+
+        var totalEmployeeExpenses = 0.0
+        for (cash in cashList) {
+            if (cash.timestamp !in start..end) continue
+            totalEmployeeExpenses += cash.amount
+            reusableDate.time = cash.timestamp
+            val key = sdfDateKey.format(reusableDate)
+            activeDates.add(key)
+            cashByDay.getOrPut(key) { ArrayList() }.add(cash)
+        }
+
+        if (criteria.horizon == TimeHorizon.DAY) {
+            reusableDate.time = System.currentTimeMillis()
+            activeDates.add(sdfDateKey.format(reusableDate))
+        }
+
+        totalSales = totalSales.roundToCentavos()
+        totalStoreExpenses = totalStoreExpenses.roundToCentavos()
+        totalEmployeeExpenses = totalEmployeeExpenses.roundToCentavos()
         val totalExpenses = (totalStoreExpenses + totalEmployeeExpenses).roundToCentavos()
         val netProfit = (totalSales - totalExpenses).roundToCentavos()
         val isProfitable = netProfit >= 0.0
         val profitMargin = if (totalSales > 0) ((netProfit / totalSales) * 100.0).roundToCentavos() else 0.0
         val recoveryRate = if (totalExpenses > 0) ((totalSales / totalExpenses) * 100.0).roundToCentavos() else 100.0
-        val totalOrders = periodTxs.size
-
-        val sdfDateKey = shopDateFormat("yyyy-MM-dd")
-        val sdfDisplayDate = shopDateFormat("MMM d, yyyy")
-
-        val activeDates = mutableSetOf<String>()
-        if (criteria.horizon == TimeHorizon.DAY) {
-            activeDates.add(sdfDateKey.format(Date(System.currentTimeMillis())))
-        }
-        periodTxs.forEach { activeDates.add(sdfDateKey.format(Date(it.timestamp))) }
-        periodOpExpenses.forEach { activeDates.add(sdfDateKey.format(Date(it.timestamp))) }
-        periodCashOuts.forEach { activeDates.add(sdfDateKey.format(Date(it.timestamp))) }
 
         val dailyList = activeDates.sortedDescending().map { dateKey ->
-            val dayTxs = periodTxs.filter { sdfDateKey.format(Date(it.timestamp)) == dateKey }
-            val dayOp = periodOpExpenses.filter { sdfDateKey.format(Date(it.timestamp)) == dateKey }
-            val dayCash = periodCashOuts.filter { sdfDateKey.format(Date(it.timestamp)) == dateKey }
+            val dayTxs = txByDay[dateKey].orEmpty()
+            val dayOp = opByDay[dateKey].orEmpty()
+            val dayCash = cashByDay[dateKey].orEmpty()
 
             val daySales = dayTxs.sumOf { it.totalAmount }.roundToCentavos()
             val dayStoreExp = dayOp.sumOf { it.amount }.roundToCentavos()
@@ -1384,14 +1496,14 @@ class POSViewModel(
             val dayTotalExp = (dayStoreExp + dayEmpExp).roundToCentavos()
             val dayNet = (daySales - dayTotalExp).roundToCentavos()
 
-            val parsedTime = try { sdfDateKey.parse(dateKey)?.time } catch (_: Exception) { null }
             val sampleTimestamp = dayTxs.firstOrNull()?.timestamp
                 ?: dayOp.firstOrNull()?.timestamp
                 ?: dayCash.firstOrNull()?.timestamp
-                ?: parsedTime
+                ?: try { sdfDateKey.parse(dateKey)?.time } catch (_: Exception) { null }
                 ?: System.currentTimeMillis()
 
-            val displayDate = sdfDisplayDate.format(Date(sampleTimestamp))
+            reusableDate.time = sampleTimestamp
+            val displayDate = sdfDisplayDate.format(reusableDate)
 
             OperationalDailySummary(
                 dateString = dateKey,
@@ -1423,7 +1535,7 @@ class POSViewModel(
             dailySummaries = dailyList,
             filteredStoreExpenses = periodOpExpenses.sortedByDescending { it.timestamp }
         )
-    }.stateIn(
+    }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = OperationalReportSummary()

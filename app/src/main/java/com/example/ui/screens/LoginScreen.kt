@@ -9,9 +9,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.*
@@ -150,7 +150,7 @@ fun LoginScreenContent(
                         placeholder = { Text(stringResource(R.string.login_email_placeholder)) },
                         leadingIcon = {
                             Icon(
-                                imageVector = Icons.Default.Email,
+                                imageVector = Icons.Default.Person,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -159,7 +159,7 @@ fun LoginScreenContent(
                         enabled = !isLoggingIn,
                         isError = errorMessage != null,
                         keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Email,
+                            keyboardType = KeyboardType.Ascii,
                             imeAction = ImeAction.Next
                         ),
                         keyboardActions = KeyboardActions(
@@ -304,7 +304,7 @@ fun LoginScreenContent(
 private fun LoginScreenLightPreview() {
     MyApplicationTheme(darkTheme = false) {
         LoginScreenContent(
-            email = "cashier@alynpos.ph",
+            email = "maria",
             password = "password123",
             passwordVisible = false,
             errorMessage = null,
@@ -322,10 +322,10 @@ private fun LoginScreenLightPreview() {
 private fun LoginScreenErrorDarkPreview() {
     MyApplicationTheme(darkTheme = true) {
         LoginScreenContent(
-            email = "luigi@alynpos.ph",
+            email = "maria",
             password = "wrong",
             passwordVisible = false,
-            errorMessage = "Incorrect email or password.",
+            errorMessage = "Incorrect username/email or password.",
             isLoggingIn = false,
             onEmailChange = {},
             onPasswordChange = {},

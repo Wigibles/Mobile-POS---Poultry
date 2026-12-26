@@ -28,12 +28,14 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -42,6 +44,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -248,22 +251,26 @@ class SupabasePOSRepository(
                 .onFailure { Log.w(TAG, "Ignoring unreadable cache for $cacheKey", it) }
         }
 
-        val requests = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+        val requests = MutableSharedFlow<Unit>(
+            extraBufferCapacity = 1,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST
+        )
         var lastReportedError: String? = null
 
         suspend fun refresh() {
             try {
                 val fresh = load()
+                hasData = true
+                lastReportedError = null
+                _loadedTables.value = _loadedTables.value + cacheKey
+                _lastDataError.value = null
+                // Emit immediately so the UI updates before JSON encoding + Room disk write finish.
+                trySend(fresh)
                 val entry = CachedCollectionEntity(
                     cacheKey = key,
                     payload = appJson.encodeToString(listSerializer, fresh)
                 )
                 pendingDao.putCachedCollection(entry)
-                hasData = true
-                lastReportedError = null
-                _loadedTables.value = _loadedTables.value + cacheKey
-                _lastDataError.value = null
-                trySend(fresh)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -312,7 +319,13 @@ class SupabasePOSRepository(
                 runCatching { channel.unsubscribe() }
             }
         }
-    }
+    }.shareIn(
+        scope = syncScope,
+        // Keep one shared upstream (1 Room decode, 1 fetch, 1 Realtime channel, 1 poll loop)
+        // across all collectors; release replay memory 10s after the UI stops observing.
+        started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 10_000L, replayExpirationMillis = 0L),
+        replay = 1
+    )
 
     // ── Products ──
     private suspend fun loadProducts(): List<Product> = fetchPages(Int.MAX_VALUE) { from, to ->
@@ -406,7 +419,11 @@ class SupabasePOSRepository(
                 runCatching { channel.unsubscribe() }
             }
         }
-    }
+    }.shareIn(
+        scope = syncScope,
+        started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 10_000L),
+        replay = 0
+    )
 
     suspend fun fetchLatestAppRelease(): AppRelease? = withContext(Dispatchers.IO) {
         try {

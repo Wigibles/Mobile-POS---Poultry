@@ -175,13 +175,14 @@ class SupabaseAuthManager(
     }
 
     /**
-     * Signs in with a staff account created in Supabase Auth (email + password).
+     * Signs in with a staff account using either a simple username (e.g. "maria",
+     * resolved to `maria@staff.alynpos.local`) or a full email address.
      * The role/display name always come from the profiles row, never from the app.
      */
-    suspend fun signIn(email: String, password: String): AuthState.SignedIn {
-        val cleanEmail = email.trim()
+    suspend fun signIn(identifier: String, password: String): AuthState.SignedIn {
+        val cleanEmail = resolveLoginEmail(identifier)
         if (cleanEmail.isBlank() || password.isBlank()) {
-            throw AuthException("Enter your email and password.")
+            throw AuthException("Enter your username or email and password.")
         }
         supabase.auth.signInWith(Email) {
             this.email = cleanEmail
@@ -273,11 +274,22 @@ class SupabaseAuthManager(
         runCatching { context.authDataStore.edit { it.clear() } }
     }
 
-    private companion object {
-        const val TAG = "SupabaseAuth"
-        val KEY_USER_ID = stringPreferencesKey("user_id")
-        val KEY_EMAIL = stringPreferencesKey("email")
-        val KEY_ROLE = stringPreferencesKey("role")
-        val KEY_DISPLAY_NAME = stringPreferencesKey("display_name")
+    companion object {
+        private const val TAG = "SupabaseAuth"
+        const val STAFF_EMAIL_DOMAIN = "staff.alynpos.local"
+        private val KEY_USER_ID = stringPreferencesKey("user_id")
+        private val KEY_EMAIL = stringPreferencesKey("email")
+        private val KEY_ROLE = stringPreferencesKey("role")
+        private val KEY_DISPLAY_NAME = stringPreferencesKey("display_name")
+
+        /**
+         * Maps a plain username (no `@`) to the internal synthetic staff email,
+         * while keeping full email addresses unchanged.
+         */
+        fun resolveLoginEmail(raw: String): String {
+            val clean = raw.trim().lowercase()
+            if (clean.isBlank()) return ""
+            return if (clean.contains('@')) clean else "$clean@$STAFF_EMAIL_DOMAIN"
+        }
     }
 }

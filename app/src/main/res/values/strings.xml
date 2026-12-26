@@ -13,8 +13,8 @@
 
     <!-- Auth -->
     <string name="login_subtitle">Sign in with your staff account</string>
-    <string name="login_email_label">Staff email</string>
-    <string name="login_email_placeholder">cashier@alynpos.ph</string>
+    <string name="login_email_label">Username or email</string>
+    <string name="login_email_placeholder">e.g. maria</string>
     <string name="login_password_label">Password</string>
     <string name="login_submit">Log In</string>
     <string name="login_signing_in">Signing in…</string>

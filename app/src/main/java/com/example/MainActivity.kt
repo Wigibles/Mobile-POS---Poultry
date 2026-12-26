@@ -93,13 +93,10 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        // 1. Initialize the Supabase repository (PostgREST + Realtime + Auth)
-        val repository = SupabasePOSRepository(applicationContext)
-        val themePreferences = ThemePreferences(applicationContext)
-
-        // Configure Google Sheets sync — paste your deployed Google Apps Script web app URL here.
-        // Leave blank to disable sheet sync. See sheets-sync.gs for deployment instructions.
-        repository.sheetSyncManager.sheetWebAppUrl = "https://script.google.com/macros/s/AKfycbziH2otpVqq9HoZW3UePz9ZjiHXP-IWUW9vzpr7_SQWTgYbyi_gfYlCoFOM3eDjS_9C/exec"
+        // Reuse process-scoped instances so rotation/resize never leaks repository scopes.
+        val app = application as AlynApplication
+        val repository = app.repository
+        val themePreferences = app.themePreferences
 
         // 2. ViewModel (Supabase Auth email/password + staff profile)
         val viewModel: POSViewModel by viewModels {

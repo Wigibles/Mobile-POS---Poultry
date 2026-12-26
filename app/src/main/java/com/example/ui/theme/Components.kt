@@ -41,6 +41,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -208,11 +209,12 @@ fun AlynProductThumbnail(
         contentAlignment = Alignment.Center
     ) {
         if (!imageUri.isNullOrBlank()) {
+            val isCutout = remember(imageUri) { isLikelyCutoutImage(imageUri) }
             AsyncImage(
                 model = imageUri,
                 contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
+                contentScale = if (isCutout) ContentScale.Fit else ContentScale.Crop,
+                modifier = if (isCutout) Modifier.fillMaxSize().padding(4.dp) else Modifier.fillMaxSize()
             )
         } else {
             Icon(
@@ -223,6 +225,13 @@ fun AlynProductThumbnail(
             )
         }
     }
+}
+
+/** True for image formats that typically carry alpha transparency (e.g. background-removed cutouts). */
+private fun isLikelyCutoutImage(uri: String): Boolean {
+    val clean = uri.trim().lowercase(Locale.ROOT).substringBefore('?').substringBefore('#')
+    return clean.endsWith(".png") || clean.endsWith(".webp") ||
+        clean.startsWith("data:image/png") || clean.startsWith("data:image/webp")
 }
 
 /**
