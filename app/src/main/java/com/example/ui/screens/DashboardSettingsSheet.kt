@@ -30,7 +30,9 @@ import com.example.BuildConfig
 import com.example.R
 import com.example.data.Role
 import com.example.ui.theme.AlynSegmentedTabs
+import com.example.ui.theme.AppFontScale
 import com.example.ui.theme.ThemeMode
+import com.example.ui.theme.tabularNumbers
 
 /**
  * Grouped Material 3 ModalBottomSheet replacing the cramped Settings AlertDialog.
@@ -46,6 +48,8 @@ internal fun DashboardSettingsSheet(
     currentRole: Role?,
     themeMode: ThemeMode,
     onThemeModeChange: (ThemeMode) -> Unit,
+    fontScale: AppFontScale = AppFontScale.NORMAL,
+    onFontScaleChange: (AppFontScale) -> Unit = {},
     onDismiss: () -> Unit,
     onSync: () -> Unit,
     onResyncToSheets: () -> Unit,
@@ -128,6 +132,67 @@ internal fun DashboardSettingsSheet(
                             )
                         }
                     )
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Icon(
+                            imageVector = Icons.Default.FormatSize,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column {
+                            Text(stringResource(R.string.settings_font_title), style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                stringResource(R.string.settings_font_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    AlynSegmentedTabs(
+                        labels = AppFontScale.entries.map { it.label },
+                        selectedIndex = AppFontScale.entries.indexOf(fontScale).coerceAtLeast(0),
+                        onSelect = { idx ->
+                            onFontScaleChange(AppFontScale.entries[idx])
+                        }
+                    )
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = MaterialTheme.shapes.small,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Sample: Broiler Starter",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "₱240.00",
+                                    style = MaterialTheme.typography.titleMedium.tabularNumbers().copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Text(
+                                text = "Applies across every screen on this phone.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

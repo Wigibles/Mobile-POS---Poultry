@@ -25,6 +25,7 @@ import com.example.ui.screens.POSScreenContent
 import com.example.ui.screens.ProductStockInfo
 import com.example.ui.screens.StockLevel
 import com.example.ui.screens.TransactionsScreenContent
+import com.example.ui.theme.AppFontScale
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.theme.calculateWindowInfo
 import com.example.viewmodel.BorrowStats
@@ -428,6 +429,60 @@ class RoborazziScreenshotTest {
                     onRetryLoad = {},
                     borrowEntries = listOf(BorrowEntry(id = 1, borrowerName = "Ate Liza", amount = 500.0)),
                     borrowStats = BorrowStats(500.0, 1, 3)
+                )
+            }
+        }
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun capturePosPhoneExtraLargeText() {
+        val cart = listOf(
+            CartItem(products[0], variations.getValue(1).first(), 2.5),
+            CartItem(products[4], variations.getValue(5).first(), 1.0)
+        )
+        composeRule.setContent {
+            MyApplicationTheme(
+                darkTheme = false,
+                fontScale = AppFontScale.EXTRA_LARGE,
+                windowInfo = calculateWindowInfo(411),
+                reducedMotion = true
+            ) {
+                POSScreenContent(
+                    products = products,
+                    categories = categories,
+                    variationsByProduct = variations,
+                    cartItems = cart,
+                    storeSettings = StoreSettings(),
+                    staffName = "Luigi",
+                    searchQuery = "",
+                    selectedCategory = null,
+                    isListView = false,
+                    allowCustomPrices = true,
+                    enforceStock = true,
+                    isProcessing = false,
+                    isOnline = true,
+                    pendingSyncCount = 0,
+                    isOfflineSyncing = false,
+                    isLoading = false,
+                    errorMessage = null,
+                    onToggleViewMode = {},
+                    onOpenHistory = {},
+                    onSearchQueryChange = {},
+                    onSelectCategory = {},
+                    onClearFilters = {},
+                    onProductTapped = {},
+                    onOpenCartSheet = {},
+                    onRequestClearCart = {},
+                    onIncreaseCartQty = {},
+                    onDecreaseCartQty = {},
+                    onSetCartQty = { _, _ -> },
+                    onRemoveCartItem = {},
+                    onEditCartItemPrice = { _, _ -> },
+                    onCheckoutPaid = {},
+                    onCheckoutUnpaid = {},
+                    onSyncNow = {},
+                    onRetryLoad = {}
                 )
             }
         }

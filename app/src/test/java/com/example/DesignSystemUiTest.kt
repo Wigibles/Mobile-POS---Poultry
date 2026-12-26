@@ -25,12 +25,15 @@ import com.example.ui.screens.BulkStockDialogBody
 import com.example.ui.screens.BulkUntrackDialog
 import com.example.ui.screens.CashLogScreenContent
 import com.example.ui.screens.DashboardScreenContent
+import com.example.ui.screens.DashboardSettingsSheet
 import com.example.ui.screens.InventoryScreenContent
 import com.example.ui.screens.InventoryStockFilter
 import com.example.ui.screens.LoginScreenContent
 import com.example.ui.screens.POSScreenContent
 import com.example.ui.screens.TransactionsScreenContent
+import com.example.ui.theme.AppFontScale
 import com.example.ui.theme.MyApplicationTheme
+import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.calculateWindowInfo
 import com.example.viewmodel.AppUpdateState
 import com.example.viewmodel.BorrowStats
@@ -511,5 +514,40 @@ class DesignSystemUiTest {
         composeRule.onNodeWithText("Ate Liza").assertIsDisplayed()
         composeRule.onNodeWithText("Returned").performClick()
         assertTrue(returnedClicked)
+    }
+
+    @Test
+    fun settingsSheetAllowsSelectingFontSizeScale() {
+        var selectedScale = AppFontScale.NORMAL
+
+        composeRule.setContent {
+            MyApplicationTheme(darkTheme = false, fontScale = selectedScale) {
+                DashboardSettingsSheet(
+                    isAdmin = false,
+                    isSyncing = false,
+                    isResyncingSheets = false,
+                    isClearing = false,
+                    currentRole = Role.CASHIER,
+                    themeMode = ThemeMode.LIGHT,
+                    onThemeModeChange = {},
+                    fontScale = selectedScale,
+                    onFontScaleChange = { selectedScale = it },
+                    onDismiss = {},
+                    onSync = {},
+                    onResyncToSheets = {},
+                    onCheckUpdates = {},
+                    onChangePassword = {},
+                    onClearData = {},
+                    onLogout = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Text Size").assertIsDisplayed()
+        composeRule.onNodeWithText("Sample: Broiler Starter").assertIsDisplayed()
+        composeRule.onNodeWithText("X-Large").performClick()
+        assertTrue(selectedScale == AppFontScale.EXTRA_LARGE)
+        composeRule.onNodeWithText("Large").performClick()
+        assertTrue(selectedScale == AppFontScale.LARGE)
     }
 }

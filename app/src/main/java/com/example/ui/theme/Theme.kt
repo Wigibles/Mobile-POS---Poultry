@@ -18,12 +18,20 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.unit.Density
 
 /** User-selectable display theme; defaults to Light for clean, bright counter legibility. */
 enum class ThemeMode(val label: String) {
     LIGHT("Light (Default)"),
     DARK("Dark"),
     SYSTEM("Follow System")
+}
+
+/** User-selectable in-app text size multiplier for senior-cashier readability. */
+enum class AppFontScale(val label: String, val scale: Float) {
+    NORMAL("Normal", 1.0f),
+    LARGE("Large", 1.15f),
+    EXTRA_LARGE("X-Large", 1.30f)
 }
 
 /**
@@ -257,12 +265,19 @@ object AlynTheme {
 fun MyApplicationTheme(
     darkTheme: Boolean = false,
     dynamicColor: Boolean = false,
+    fontScale: AppFontScale = AppFontScale.NORMAL,
     windowInfo: AlynWindowInfo? = null,
     reducedMotion: Boolean? = null,
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
     val inInspection = LocalInspectionMode.current
+    val baseDensity = LocalDensity.current
+    val effectiveDensity = remember(baseDensity, fontScale) {
+        // Clamp combined system + app font scaling so controls stay readable without clipping.
+        val clamped = (baseDensity.fontScale * fontScale.scale).coerceIn(0.85f, 1.55f)
+        Density(density = baseDensity.density, fontScale = clamped)
+    }
 
     val colorScheme = when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
@@ -273,9 +288,8 @@ fun MyApplicationTheme(
     }
     val extendedColors = if (darkTheme) DarkAlynColors else LightAlynColors
     val resolvedWindowInfo = windowInfo ?: run {
-        val density = LocalDensity.current
         val containerWidthPx = LocalWindowInfo.current.containerSize.width
-        val widthDp = if (containerWidthPx > 0) with(density) { containerWidthPx.toDp().value.toInt() } else 360
+        val widthDp = if (containerWidthPx > 0) with(baseDensity) { containerWidthPx.toDp().value.toInt() } else 360
         calculateWindowInfo(widthDp)
     }
     val resolvedReducedMotion = reducedMotion ?: remember(context, inInspection) {
@@ -286,6 +300,7 @@ fun MyApplicationTheme(
     }
 
     CompositionLocalProvider(
+        LocalDensity provides effectiveDensity,
         LocalAlynColors provides extendedColors,
         LocalAlynSpacing provides AlynSpacing(),
         LocalAlynWindowInfo provides resolvedWindowInfo,

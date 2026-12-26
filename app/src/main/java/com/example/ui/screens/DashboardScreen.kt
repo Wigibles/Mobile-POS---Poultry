@@ -55,7 +55,9 @@ fun DashboardScreen(
     onEnterPOS: () -> Unit,
     modifier: Modifier = Modifier,
     themeMode: ThemeMode = ThemeMode.LIGHT,
-    onThemeModeChange: (ThemeMode) -> Unit = {}
+    onThemeModeChange: (ThemeMode) -> Unit = {},
+    fontScale: com.example.ui.theme.AppFontScale = com.example.ui.theme.AppFontScale.NORMAL,
+    onFontScaleChange: (com.example.ui.theme.AppFontScale) -> Unit = {}
 ) {
     val rangeStats by viewModel.dashboardRangeStats.collectAsStateWithLifecycle()
     val dashboardHorizon by viewModel.dashboardHorizon.collectAsStateWithLifecycle()
@@ -158,6 +160,8 @@ fun DashboardScreen(
             currentRole = currentRole,
             themeMode = themeMode,
             onThemeModeChange = onThemeModeChange,
+            fontScale = fontScale,
+            onFontScaleChange = onFontScaleChange,
             onDismiss = { showSettings = false },
             onSync = {
                 viewModel.syncData { total ->

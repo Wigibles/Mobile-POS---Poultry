@@ -66,6 +66,7 @@ import com.example.ui.theme.AlynBrandMark
 import com.example.ui.theme.AlynTheme
 import com.example.ui.theme.LocalShellBottomPadding
 import com.example.ui.theme.MyApplicationTheme
+import com.example.ui.theme.AppFontScale
 import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.calculateWindowInfo
 import com.example.viewmodel.POSViewModel
@@ -107,6 +108,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val themeMode by themePreferences.themeMode.collectAsStateWithLifecycle(initialValue = ThemeMode.LIGHT)
+            val fontScale by themePreferences.fontScale.collectAsStateWithLifecycle(initialValue = AppFontScale.NORMAL)
             val systemDark = isSystemInDarkTheme()
             val darkTheme = when (themeMode) {
                 ThemeMode.LIGHT -> false
@@ -120,7 +122,7 @@ class MainActivity : ComponentActivity() {
                 onDispose {}
             }
 
-            MyApplicationTheme(darkTheme = darkTheme) {
+            MyApplicationTheme(darkTheme = darkTheme, fontScale = fontScale) {
                 val currentScreen by viewModel.currentScreen.collectAsStateWithLifecycle()
                 val cartItems by viewModel.cartItems.collectAsStateWithLifecycle()
                 val authState by viewModel.authState.collectAsStateWithLifecycle()
@@ -194,6 +196,10 @@ class MainActivity : ComponentActivity() {
                                         themeMode = themeMode,
                                         onThemeModeChange = { newMode ->
                                             scope.launch { themePreferences.setThemeMode(newMode) }
+                                        },
+                                        fontScale = fontScale,
+                                        onFontScaleChange = { newScale ->
+                                            scope.launch { themePreferences.setFontScale(newScale) }
                                         }
                                     )
                                     "POS" -> POSScreen(

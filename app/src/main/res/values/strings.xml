@@ -29,4 +29,6 @@
     <string name="settings_section_danger">Danger Zone</string>
     <string name="settings_theme_title">Appearance</string>
     <string name="settings_theme_subtitle">Light mode is tuned for bright counter daylight</string>
+    <string name="settings_font_title">Text Size</string>
+    <string name="settings_font_subtitle">Make prices and labels easier to read</string>
 </resources>
