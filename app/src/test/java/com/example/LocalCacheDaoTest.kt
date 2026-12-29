@@ -125,4 +125,11 @@ class LocalCacheDaoTest {
         sqlite.close()
         context.deleteDatabase(dbName)
     }
+
+    @Test
+    fun appDatabaseSingletonBuildsWithoutMigrationConflict() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = AppDatabase.getInstance(context)
+        assertEquals(6, db.openHelper.writableDatabase.version)
+    }
 }

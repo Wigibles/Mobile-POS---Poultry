@@ -66,9 +66,9 @@ abstract class AppDatabase : RoomDatabase() {
                     "pos_offline_queue.db"
                 )
                     .addMigrations(MIGRATION_4_5, MIGRATION_5_6)
-                    // Only allow destructive fallback for obsolete pre-v5 schemas.
-                    // v5+ holds real unsynced store transactions and must migrate cleanly.
-                    .fallbackToDestructiveMigrationFrom(dropAllTables = false, 1, 2, 3, 4)
+                    // Only allow destructive fallback for obsolete pre-v4 schemas.
+                    // Version 4+ has explicit migrations (4->5->6) so unsynced data is preserved.
+                    .fallbackToDestructiveMigrationFrom(dropAllTables = false, 1, 2, 3)
                     .build()
                     .also { INSTANCE = it }
             }
