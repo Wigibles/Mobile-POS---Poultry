@@ -11,6 +11,7 @@ import com.example.data.local.PendingSheetEntry
 import com.example.data.local.PendingTransactionEntity
 import com.example.data.local.PendingTransactionItemEntity
 import io.github.jan.supabase.SupabaseClient
+import io.github.jan.supabase.exceptions.RestException
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Columns
@@ -102,7 +103,9 @@ class SupabasePOSRepository(
     private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** Google Sheets sync manager — queue & flush transaction rows to Sheets. */
-    val sheetSyncManager = SheetSyncManager(pendingDao, networkMonitor)
+    val sheetSyncManager = SheetSyncManager(pendingDao, networkMonitor) {
+        PendingSyncWorker.schedule(appContext)
+    }
 
     /** Downloads, SHA-256-verifies, and launches Android installer for in-app APK updates. */
     val appUpdateManager = AppUpdateManager(appContext)
@@ -162,6 +165,11 @@ class SupabasePOSRepository(
         syncScope.launch {
             pendingDao.userPendingCount().collect { _pendingSyncCount.value = it }
         }
+        syncScope.launch {
+            if (hasRetryablePendingWork()) {
+                PendingSyncWorker.schedule(appContext)
+            }
+        }
 
         // On reconnect: refresh cached views and flush the queue.
         syncScope.launch {
@@ -210,13 +218,17 @@ class SupabasePOSRepository(
         }
     }
 
-    /** Manual "Sync now" — same single-flight path as the background sync. Returns records pushed. */
+    /** Manual "Sync now" — same single-flight path as the background sync, retrying quarantined rows too. */
     suspend fun syncAllNow(): Int = withContext(Dispatchers.IO) {
         syncAllMutex.withLock {
-            val records = syncPendingTransactions()
-            val sheet = sheetSyncManager.syncPendingSheetEntries()
+            val records = syncPendingTransactions(includeQuarantined = true)
+            val sheet = sheetSyncManager.syncPendingSheetEntries(includeQuarantined = true)
             records + sheet
         }
+    }
+
+    suspend fun hasRetryablePendingWork(): Boolean = withContext(Dispatchers.IO) {
+        pendingDao.retryablePendingCount(MAX_AUTO_RETRIES) > 0
     }
 
     // ── Cached + realtime table flows ───────────────────────────────────────
@@ -556,6 +568,7 @@ class SupabasePOSRepository(
                 createdAt = entry.timestamp
             )
         )
+        PendingSyncWorker.schedule(appContext)
         (-localId).toInt()
     }
 
@@ -635,6 +648,7 @@ class SupabasePOSRepository(
                 createdAt = entry.timestamp
             )
         )
+        PendingSyncWorker.schedule(appContext)
         (-localId).toInt()
     }
 
@@ -725,6 +739,7 @@ class SupabasePOSRepository(
                 createdAt = entry.timestamp
             )
         )
+        PendingSyncWorker.schedule(appContext)
         (-localId).toInt()
     }
 
@@ -941,6 +956,7 @@ class SupabasePOSRepository(
             )
         }
         val localId = pendingDao.enqueueTransaction(txEntity, itemEntities)
+        PendingSyncWorker.schedule(appContext)
         Log.i(TAG, "Queued transaction locally (localId=$localId) — will sync when online")
         return (-localId).toInt()
     }
@@ -955,121 +971,176 @@ class SupabasePOSRepository(
         }
     }
 
-    // ── Offline queue flush (single-flight + idempotent) ────────────────────
-    suspend fun syncPendingTransactions(): Int = withContext(Dispatchers.IO) {
-        if (authManager.state.value !is AuthState.SignedIn) return@withContext 0
-        if (!syncMutex.tryLock()) return@withContext 0
-        _isOfflineSyncing.value = true
-        var synced = 0
-        try {
-            for (pending in pendingDao.getUnsyncedTransactions()) {
-                try {
-                    val pendingItems = pendingDao.getItemsForTransaction(pending.localId)
-                    if (pendingItems.isEmpty()) {
-                        pendingDao.deleteById(pending.localId) // orphaned — clean up
-                        continue
-                    }
-                    val items = pendingItems.map { it.toItem() }
-                    val clientUuid = UUID.nameUUIDFromBytes(
-                        "pending:sale:${installId}:${pending.localId}:${pending.createdAt}".toByteArray()
-                    ).toString()
-                    val saleId = callRecordSale(
-                        clientUuid = clientUuid,
-                        transaction = pending.toRecord(),
-                        items = items,
-                        enforceStock = false // the sale already happened offline; never lose it
-                    )
-                    onSaleCommitted(saleId, pending.toRecord(), items)
-                    pendingDao.deleteById(pending.localId)
-                    synced++
-                    Log.i(TAG, "Synced transaction localId=${pending.localId} → Supabase id=$saleId")
-                } catch (e: Exception) {
-                    Log.e(TAG, "Failed to sync transaction localId=${pending.localId}; will retry later", e)
-                    break
-                }
-            }
-
-            for (co in pendingDao.getUnsyncedCashOuts()) {
-                try {
-                    supabase.from(CASH_OUTS).upsert(
-                        CashOutInsert(
-                            clientUuid = pendingClientUuid("cash_out", co.localId, co.createdAt),
-                            cashierName = co.cashierName,
-                            amount = co.amount,
-                            note = co.note,
-                            timestamp = co.createdAt
+    // ── Offline queue flush (single-flight + idempotent + poison-pill safe) ──
+    suspend fun syncPendingTransactions(includeQuarantined: Boolean = false): Int =
+        withContext(Dispatchers.IO) {
+            if (authManager.state.value !is AuthState.SignedIn) return@withContext 0
+            if (!syncMutex.tryLock()) return@withContext 0
+            _isOfflineSyncing.value = true
+            var synced = 0
+            try {
+                for (pending in pendingDao.getUnsyncedTransactions()) {
+                    if (!includeQuarantined && pending.retryCount >= MAX_AUTO_RETRIES) continue
+                    try {
+                        val pendingItems = pendingDao.getItemsForTransaction(pending.localId)
+                        if (pendingItems.isEmpty()) {
+                            pendingDao.deleteById(pending.localId) // orphaned — clean up
+                            continue
+                        }
+                        val items = pendingItems.map { it.toItem() }
+                        val clientUuid = UUID.nameUUIDFromBytes(
+                            "pending:sale:${installId}:${pending.localId}:${pending.createdAt}".toByteArray()
+                        ).toString()
+                        val saleId = callRecordSale(
+                            clientUuid = clientUuid,
+                            transaction = pending.toRecord(),
+                            items = items,
+                            enforceStock = false // the sale already happened offline; never lose it
                         )
-                    ) {
-                        onConflict = "client_uuid"
-                        ignoreDuplicates = true
-                        defaultToNull = false
+                        onSaleCommitted(saleId, pending.toRecord(), items)
+                        pendingDao.deleteById(pending.localId)
+                        synced++
+                        Log.i(TAG, "Synced transaction localId=${pending.localId} → Supabase id=$saleId")
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        val shouldPauseBatch = handleSyncFailure(
+                            label = "sale #${pending.localId}",
+                            error = e,
+                            previousRetries = pending.retryCount
+                        ) { msg -> pendingDao.recordTransactionFailure(pending.localId, msg) }
+                        if (shouldPauseBatch) break
                     }
-                    pendingDao.deleteCashOutById(co.localId)
-                    synced++
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Log.e(TAG, "Failed to sync cash-out localId=${co.localId}; will retry later", e)
-                    break
                 }
-            }
 
-            for (br in pendingDao.getUnsyncedBorrows()) {
-                try {
-                    supabase.from(BORROWS).upsert(
-                        BorrowInsert(
-                            clientUuid = pendingClientUuid("borrow", br.localId, br.createdAt),
-                            borrowerName = br.borrowerName,
-                            amount = br.amount,
-                            note = br.note,
-                            timestamp = br.createdAt
-                        )
-                    ) {
-                        onConflict = "client_uuid"
-                        ignoreDuplicates = true
-                        defaultToNull = false
+                for (co in pendingDao.getUnsyncedCashOuts()) {
+                    if (!includeQuarantined && co.retryCount >= MAX_AUTO_RETRIES) continue
+                    try {
+                        supabase.from(CASH_OUTS).upsert(
+                            CashOutInsert(
+                                clientUuid = pendingClientUuid("cash_out", co.localId, co.createdAt),
+                                cashierName = co.cashierName,
+                                amount = co.amount,
+                                note = co.note,
+                                timestamp = co.createdAt
+                            )
+                        ) {
+                            onConflict = "client_uuid"
+                            ignoreDuplicates = true
+                            defaultToNull = false
+                        }
+                        pendingDao.deleteCashOutById(co.localId)
+                        synced++
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        val shouldPauseBatch = handleSyncFailure(
+                            label = "cash-out #${co.localId}",
+                            error = e,
+                            previousRetries = co.retryCount
+                        ) { msg -> pendingDao.recordCashOutFailure(co.localId, msg) }
+                        if (shouldPauseBatch) break
                     }
-                    pendingDao.deleteBorrowById(br.localId)
-                    synced++
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Log.e(TAG, "Failed to sync borrow localId=${br.localId}; will retry later", e)
-                    break
                 }
-            }
 
-            for (oe in pendingDao.getUnsyncedOperationalExpenses()) {
-                try {
-                    supabase.from(OPERATIONAL_EXPENSES).upsert(
-                        OperationalExpenseInsert(
-                            clientUuid = pendingClientUuid("operational_expense", oe.localId, oe.createdAt),
-                            title = oe.title,
-                            amount = oe.amount,
-                            note = oe.note,
-                            timestamp = oe.createdAt
-                        )
-                    ) {
-                        onConflict = "client_uuid"
-                        ignoreDuplicates = true
-                        defaultToNull = false
+                for (br in pendingDao.getUnsyncedBorrows()) {
+                    if (!includeQuarantined && br.retryCount >= MAX_AUTO_RETRIES) continue
+                    try {
+                        supabase.from(BORROWS).upsert(
+                            BorrowInsert(
+                                clientUuid = pendingClientUuid("borrow", br.localId, br.createdAt),
+                                borrowerName = br.borrowerName,
+                                amount = br.amount,
+                                note = br.note,
+                                timestamp = br.createdAt
+                            )
+                        ) {
+                            onConflict = "client_uuid"
+                            ignoreDuplicates = true
+                            defaultToNull = false
+                        }
+                        pendingDao.deleteBorrowById(br.localId)
+                        synced++
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        val shouldPauseBatch = handleSyncFailure(
+                            label = "borrow #${br.localId}",
+                            error = e,
+                            previousRetries = br.retryCount
+                        ) { msg -> pendingDao.recordBorrowFailure(br.localId, msg) }
+                        if (shouldPauseBatch) break
                     }
-                    pendingDao.deleteOperationalExpenseById(oe.localId)
-                    synced++
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Log.e(TAG, "Failed to sync operational expense localId=${oe.localId}; will retry later", e)
-                    break
                 }
-            }
 
-            if (synced > 0) notifyDataChanged()
-        } finally {
-            _isOfflineSyncing.value = false
-            syncMutex.unlock()
+                for (oe in pendingDao.getUnsyncedOperationalExpenses()) {
+                    if (!includeQuarantined && oe.retryCount >= MAX_AUTO_RETRIES) continue
+                    try {
+                        supabase.from(OPERATIONAL_EXPENSES).upsert(
+                            OperationalExpenseInsert(
+                                clientUuid = pendingClientUuid("operational_expense", oe.localId, oe.createdAt),
+                                title = oe.title,
+                                amount = oe.amount,
+                                note = oe.note,
+                                timestamp = oe.createdAt
+                            )
+                        ) {
+                            onConflict = "client_uuid"
+                            ignoreDuplicates = true
+                            defaultToNull = false
+                        }
+                        pendingDao.deleteOperationalExpenseById(oe.localId)
+                        synced++
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        val shouldPauseBatch = handleSyncFailure(
+                            label = "expense #${oe.localId}",
+                            error = e,
+                            previousRetries = oe.retryCount
+                        ) { msg -> pendingDao.recordOperationalExpenseFailure(oe.localId, msg) }
+                        if (shouldPauseBatch) break
+                    }
+                }
+
+                if (synced > 0) notifyDataChanged()
+            } finally {
+                _isOfflineSyncing.value = false
+                syncMutex.unlock()
+            }
+            synced
         }
-        synced
+
+    /**
+     * Records a queue failure and decides whether to pause the batch (`true`) or continue
+     * past a bad row (`false`) so later offline entries never get blocked forever.
+     */
+    private suspend fun handleSyncFailure(
+        label: String,
+        error: Throwable,
+        previousRetries: Int,
+        recordFailure: suspend (String?) -> Unit
+    ): Boolean {
+        if (isConnectivityError(error)) {
+            Log.w(TAG, "Network drop while syncing $label; pausing batch without incrementing retries", error)
+            return true
+        }
+        val restStatus = (error as? RestException)?.statusCode
+        if (restStatus == 401 || restStatus == 403 || restStatus == 429 || (restStatus != null && restStatus >= 500)) {
+            Log.w(TAG, "Temporary server/auth error ($restStatus) while syncing $label; pausing batch", error)
+            return true
+        }
+        val message = (error.message ?: error.javaClass.simpleName).take(240)
+        recordFailure(message)
+        val attempt = previousRetries + 1
+        val isPermanentClientError = restStatus == 400 || restStatus == 404 || restStatus == 409 || restStatus == 422
+        if (isPermanentClientError || attempt >= MAX_AUTO_RETRIES) {
+            Log.e(TAG, "Quarantining $label after attempt $attempt ($message); continuing queue", error)
+            _errors.tryEmit("Offline $label needs attention: $message")
+        } else {
+            Log.e(TAG, "Failed to sync $label (attempt $attempt/$MAX_AUTO_RETRIES); continuing queue", error)
+        }
+        return false
     }
 
     private fun pendingClientUuid(scope: String, localId: Long, createdAt: Long): String =
@@ -1254,6 +1325,7 @@ private const val PRODUCT_IMAGES_BUCKET = "product-images"
 
         private const val CACHE_VERSION = "v1"
         private const val PAGE_SIZE = 1000
+        private const val MAX_AUTO_RETRIES = 5
         private const val RETRY_INTERVAL_MS = 120_000L
         private const val POLL_INTERVAL_MS = 60_000L
 

@@ -44,7 +44,13 @@ data class PendingTransactionEntity(
     val createdAt: Long = System.currentTimeMillis(),
 
     @ColumnInfo(name = "synced_at")
-    val syncedAt: Long? = null // null = still pending; non-null = synced (kept for audit)
+    val syncedAt: Long? = null, // null = still pending; non-null = synced (kept for audit)
+
+    @ColumnInfo(name = "retry_count", defaultValue = "0")
+    val retryCount: Int = 0,
+
+    @ColumnInfo(name = "last_error")
+    val lastError: String? = null
 )
 
 /**
@@ -115,7 +121,13 @@ data class PendingCashOutEntity(
     val createdAt: Long = System.currentTimeMillis(),
 
     @ColumnInfo(name = "synced_at")
-    val syncedAt: Long? = null
+    val syncedAt: Long? = null,
+
+    @ColumnInfo(name = "retry_count", defaultValue = "0")
+    val retryCount: Int = 0,
+
+    @ColumnInfo(name = "last_error")
+    val lastError: String? = null
 )
 
 @Entity(
@@ -139,7 +151,13 @@ data class PendingBorrowEntity(
     val createdAt: Long = System.currentTimeMillis(),
 
     @ColumnInfo(name = "synced_at")
-    val syncedAt: Long? = null
+    val syncedAt: Long? = null,
+
+    @ColumnInfo(name = "retry_count", defaultValue = "0")
+    val retryCount: Int = 0,
+
+    @ColumnInfo(name = "last_error")
+    val lastError: String? = null
 )
 
 // ── Google Sheets Sync ─────────────────────────────────────────────────────
@@ -164,7 +182,13 @@ data class PendingSheetEntry(
     val createdAt: Long = System.currentTimeMillis(),
 
     @ColumnInfo(name = "synced_at")
-    val syncedAt: Long? = null
+    val syncedAt: Long? = null,
+
+    @ColumnInfo(name = "retry_count", defaultValue = "0")
+    val retryCount: Int = 0,
+
+    @ColumnInfo(name = "last_error")
+    val lastError: String? = null
 )
 
 @Entity(
@@ -188,7 +212,13 @@ data class PendingOperationalExpenseEntity(
     val createdAt: Long = System.currentTimeMillis(),
 
     @ColumnInfo(name = "synced_at")
-    val syncedAt: Long? = null
+    val syncedAt: Long? = null,
+
+    @ColumnInfo(name = "retry_count", defaultValue = "0")
+    val retryCount: Int = 0,
+
+    @ColumnInfo(name = "last_error")
+    val lastError: String? = null
 )
 
 /**

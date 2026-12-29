@@ -47,6 +47,9 @@ interface PendingTransactionDao {
     @Query("DELETE FROM pending_transactions WHERE localId = :localId")
     suspend fun deleteById(localId: Long)
 
+    @Query("UPDATE pending_transactions SET retry_count = retry_count + 1, last_error = :error WHERE localId = :localId")
+    suspend fun recordTransactionFailure(localId: Long, error: String?)
+
     // ── UI queries ──
 
     /** Live count of pending transactions so the UI can show a "syncing…" badge. */
@@ -91,6 +94,9 @@ interface PendingTransactionDao {
     @Query("DELETE FROM pending_cash_outs WHERE localId = :localId")
     suspend fun deleteCashOutById(localId: Long)
 
+    @Query("UPDATE pending_cash_outs SET retry_count = retry_count + 1, last_error = :error WHERE localId = :localId")
+    suspend fun recordCashOutFailure(localId: Long, error: String?)
+
     @Query("SELECT COUNT(*) FROM pending_cash_outs WHERE synced_at IS NULL")
     fun pendingCashOutCount(): Flow<Int>
 
@@ -105,6 +111,9 @@ interface PendingTransactionDao {
     @Query("DELETE FROM pending_borrows WHERE localId = :localId")
     suspend fun deleteBorrowById(localId: Long)
 
+    @Query("UPDATE pending_borrows SET retry_count = retry_count + 1, last_error = :error WHERE localId = :localId")
+    suspend fun recordBorrowFailure(localId: Long, error: String?)
+
     @Query("SELECT COUNT(*) FROM pending_borrows WHERE synced_at IS NULL")
     fun pendingBorrowCount(): Flow<Int>
 
@@ -118,6 +127,9 @@ interface PendingTransactionDao {
 
     @Query("DELETE FROM pending_operational_expenses WHERE localId = :localId")
     suspend fun deleteOperationalExpenseById(localId: Long)
+
+    @Query("UPDATE pending_operational_expenses SET retry_count = retry_count + 1, last_error = :error WHERE localId = :localId")
+    suspend fun recordOperationalExpenseFailure(localId: Long, error: String?)
 
     @Query("SELECT COUNT(*) FROM pending_operational_expenses WHERE synced_at IS NULL")
     fun pendingOperationalExpenseCount(): Flow<Int>
@@ -146,6 +158,18 @@ interface PendingTransactionDao {
     """)
     fun userPendingCount(): Flow<Int>
 
+    /** One-shot count of unsynced rows still under the auto-retry cap. */
+    @Query("""
+        SELECT (
+            (SELECT COUNT(*) FROM pending_transactions WHERE synced_at IS NULL AND retry_count < :maxRetries) +
+            (SELECT COUNT(*) FROM pending_cash_outs     WHERE synced_at IS NULL AND retry_count < :maxRetries) +
+            (SELECT COUNT(*) FROM pending_borrows       WHERE synced_at IS NULL AND retry_count < :maxRetries) +
+            (SELECT COUNT(*) FROM pending_operational_expenses WHERE synced_at IS NULL AND retry_count < :maxRetries) +
+            (SELECT COUNT(*) FROM pending_sheet_entries WHERE synced_at IS NULL AND retry_count < :maxRetries)
+        )
+    """)
+    suspend fun retryablePendingCount(maxRetries: Int): Int
+
     // ── Google Sheets Sync ──
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -156,6 +180,9 @@ interface PendingTransactionDao {
 
     @Query("DELETE FROM pending_sheet_entries WHERE localId = :localId")
     suspend fun deleteSheetEntryById(localId: Long)
+
+    @Query("UPDATE pending_sheet_entries SET retry_count = retry_count + 1, last_error = :error WHERE localId = :localId")
+    suspend fun recordSheetEntryFailure(localId: Long, error: String?)
 
     @Transaction
     suspend fun clearAllPending() {

@@ -85,6 +85,10 @@ secrets {
   defaultPropertiesFileName = ".env.example"
 }
 
+ksp {
+  arg("room.schemaLocation", "$projectDir/schemas")
+}
+
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
 dependencies {
@@ -121,6 +125,9 @@ dependencies {
   implementation(libs.androidx.room.runtime)
   implementation(libs.androidx.room.ktx)
   ksp(libs.androidx.room.compiler)
+
+  // WorkManager — guaranteed background flush of offline queue when online
+  implementation(libs.androidx.work.runtime.ktx)
 
   // implementation(libs.androidx.credentials)
   // implementation(libs.androidx.credentials.play.services)

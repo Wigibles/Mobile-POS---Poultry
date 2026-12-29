@@ -17,8 +17,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PendingSheetEntry::class,
         CachedCollectionEntity::class
     ],
-    version = 5,
-    exportSchema = false
+    version = 6,
+    exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
 
@@ -38,6 +38,23 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** Adds retry tracking columns so poisoned queue rows never block later offline writes. */
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val tables = listOf(
+                    "pending_transactions",
+                    "pending_cash_outs",
+                    "pending_borrows",
+                    "pending_operational_expenses",
+                    "pending_sheet_entries"
+                )
+                for (table in tables) {
+                    db.execSQL("ALTER TABLE `$table` ADD COLUMN `retry_count` INTEGER NOT NULL DEFAULT 0")
+                    db.execSQL("ALTER TABLE `$table` ADD COLUMN `last_error` TEXT")
+                }
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -48,8 +65,10 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "pos_offline_queue.db"
                 )
-                    .addMigrations(MIGRATION_4_5)
-                    .fallbackToDestructiveMigration() // safe: only pending (unsynced) data lives here
+                    .addMigrations(MIGRATION_4_5, MIGRATION_5_6)
+                    // Only allow destructive fallback for obsolete pre-v5 schemas.
+                    // v5+ holds real unsynced store transactions and must migrate cleanly.
+                    .fallbackToDestructiveMigrationFrom(dropAllTables = false, 1, 2, 3, 4)
                     .build()
                     .also { INSTANCE = it }
             }
